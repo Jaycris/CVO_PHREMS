@@ -130,6 +130,24 @@ class Holiday extends Model
         return self::TYPES[$this->type] ?? $this->type;
     }
 
+    /**
+     * Whether staff are expected in.
+     *
+     * A Special (Working) Day is a holiday in name and a working day in
+     * practice — the only one of the four where somebody who stays home is
+     * absent. Worth asking plainly, because a reminder that gets this
+     * backwards sends people home or brings them in for nothing.
+     */
+    public function isWorkingDay(): bool
+    {
+        return $this->type === self::SPECIAL_WORKING;
+    }
+
+    public function isDayOff(): bool
+    {
+        return ! $this->isWorkingDay();
+    }
+
     public function observanceLabel(): string
     {
         return self::OBSERVANCES[$this->observance] ?? $this->observance;

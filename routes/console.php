@@ -15,6 +15,12 @@ Schedule::command('leave:run-monthly-accrual')->dailyAt('01:00');
 Schedule::command('employees:notify-birthdays')
     ->dailyAt('08:00')
     ->withoutOverlapping();
+
+// Whether to come in tomorrow is everybody's question, so this one goes to
+// the whole company rather than to HR.
+Schedule::command('holidays:notify-upcoming')
+    ->dailyAt('08:05')
+    ->withoutOverlapping();
 Schedule::command('leave:run-annual-reset')->yearlyOn(1, 1, '01:30');
 
 // Picks up payslips whose send was cut short — a mail outage mid-batch

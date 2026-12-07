@@ -55,6 +55,14 @@ class AppSettingSeeder extends Seeder
                 'group' => 'Text Messages',
             ],
             [
+                'key' => SmsGateway::HOLIDAY_REMINDER,
+                'default' => '0',
+                'label' => 'Text the day before a holiday',
+                'description' => 'Everybody gets an email a week before, two days before and the day before. This adds a text to the day-before reminder only, saying whether it is a day off or a working day. One credit per person per holiday.',
+                'type' => 'boolean',
+                'group' => 'Text Messages',
+            ],
+            [
                 'key' => SmsGateway::BIRTHDAY_REMINDER,
                 'default' => '0',
                 'label' => 'Text the day before a birthday',
