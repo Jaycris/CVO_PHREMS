@@ -43,6 +43,7 @@ return [
         'People' => [
             'recruitment.manage' => 'Recruitment — open roles, applicants and hiring',
             'employees.manage' => 'Employees — view the directory, onboard and edit records',
+            'employees.birthdays.notify' => 'Birthdays — be told a week before an employee\'s birthday, and by text the day before (give this to HR, the CEO and the COO)',
             'users.manage' => 'Users — create sign-in accounts and grant access',
         ],
 

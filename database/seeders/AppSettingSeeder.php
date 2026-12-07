@@ -54,6 +54,14 @@ class AppSettingSeeder extends Seeder
                 'type' => 'boolean',
                 'group' => 'Text Messages',
             ],
+            [
+                'key' => SmsGateway::BIRTHDAY_REMINDER,
+                'default' => '0',
+                'label' => 'Text the day before a birthday',
+                'description' => 'HR, the manager and the CEO or COO always get an email a week before and again the day before. This adds a text to the day-before reminder only, so a birthday is not remembered the morning after.',
+                'type' => 'boolean',
+                'group' => 'Text Messages',
+            ],
         ];
 
         foreach ($settings as $setting) {

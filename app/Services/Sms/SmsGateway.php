@@ -75,6 +75,8 @@ class SmsGateway
 
     public const URGENT_ANNOUNCEMENT = 'sms_urgent_announcement';
 
+    public const BIRTHDAY_REMINDER = 'sms_birthday_reminder';
+
     public function __construct(protected SmsDriver $driver) {}
 
     public function driverName(): string

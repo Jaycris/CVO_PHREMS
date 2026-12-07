@@ -9,6 +9,12 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::command('leave:run-monthly-accrual')->dailyAt('01:00');
+
+// Morning rather than overnight: a birthday reminder landing at 1am is read
+// at the same time as everything else and buried by it.
+Schedule::command('employees:notify-birthdays')
+    ->dailyAt('08:00')
+    ->withoutOverlapping();
 Schedule::command('leave:run-annual-reset')->yearlyOn(1, 1, '01:30');
 
 // Picks up payslips whose send was cut short — a mail outage mid-batch
