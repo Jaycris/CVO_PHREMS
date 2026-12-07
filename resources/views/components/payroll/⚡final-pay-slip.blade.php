@@ -176,7 +176,10 @@ new #[Layout('layouts.app')] class extends Component
                     ['Pay for last days worked', $final->unpaid_salary, $final->unpaid_from ? $final->unpaid_from->format('M j') . ' to ' . $final->separation_date->format('M j, Y') : null],
                     ['Night differential', $final->unpaid_night_differential, null],
                     ['Overtime', $final->unpaid_overtime, null],
-                    ['13th month pay for ' . $final->for_year, $final->thirteenth_month, '₱' . number_format((float) $final->basic_earned, 2) . ' ÷ 12'],
+                    {{-- A zero here reads as an oversight unless it says why. --}}
+                    ['13th month pay for ' . $final->for_year, $final->thirteenth_month,
+                        $final->thirteenthMonthShortfallReason()
+                            ?? '₱' . number_format((float) $final->basic_earned, 2) . ' ÷ 12'],
                 ] as [$label, $amount, $note])
                     @continue((float) $amount <= 0 && $label !== 'Pay for last days worked')
                     <div class="flex items-start justify-between gap-3 px-5 py-3">

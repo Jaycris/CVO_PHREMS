@@ -93,7 +93,9 @@
                                 <tr>
                                     <td style="padding:12px 0; border-bottom:1px solid #e2e8f0; color:#475569; font-size:15px;">
                                         13th month pay for {{ $finalPay->for_year }}
-                                        <span style="display:block; color:#94a3b8; font-size:13px;">{{ $money($finalPay->basic_earned) }} basic earned ÷ 12</span>
+                                        {{-- The person reading this is owed an explanation for a zero
+                                             more than anybody, and will not have the policy to hand. --}}
+                                        <span style="display:block; color:#94a3b8; font-size:13px;">{{ $finalPay->thirteenthMonthShortfallReason() ?? $money($finalPay->basic_earned) . ' basic earned ÷ 12' }}</span>
                                     </td>
                                     <td style="padding:12px 0; border-bottom:1px solid #e2e8f0; text-align:right; color:#0f172a; font-size:15px; font-weight:700;">
                                         {{ $money($finalPay->thirteenth_month) }}

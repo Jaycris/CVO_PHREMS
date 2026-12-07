@@ -7,6 +7,7 @@ use App\Models\CashAdvance;
 use App\Models\CommissionAdvance;
 use App\Models\Employee;
 use App\Models\FinalPay;
+use App\Models\PayrollSetting;
 use App\Models\Payslip;
 use App\Models\User;
 use Illuminate\Support\Carbon;
@@ -68,7 +69,22 @@ class FinalPayService
          * year, and no payroll run will ever record them now.
          */
         $basicForYear = round($earned['total'] + $unpaid['unpaid_salary'], 2);
-        $thirteenth = round($basicForYear / 12, 2);
+
+        $served = $this->monthsServed($employee);
+        $minimum = (float) PayrollSetting::number('final_pay_thirteenth_month_min_months', 0);
+
+        /*
+         * Company policy from December 2026: a leaver earns a pro-rated
+         * thirteenth month only once they have served the minimum. Somebody
+         * who was here six weeks is settled for the days they worked and
+         * nothing more.
+         *
+         * Only leavers. An employee still here is paid theirs in December
+         * whatever their tenure, and this does not go near that run.
+         */
+        $thirteenth = $served !== null && $served < $minimum
+            ? 0.0
+            : round($basicForYear / 12, 2);
 
         $owed = round($unpaid['unpaid_salary'] + $unpaid['unpaid_night_differential']
             + $unpaid['unpaid_overtime'] + $thirteenth, 2);
@@ -78,6 +94,7 @@ class FinalPayService
             'separation_date' => $employee->separation_date->toDateString(),
             'basic_earned' => $basicForYear,
             'thirteenth_month' => $thirteenth,
+            'months_served' => $served,
             'cash_advance_balance' => $cash,
             'commission_advance_balance' => $commission,
             /*
@@ -193,6 +210,33 @@ class FinalPayService
      * finalized next week would otherwise change what somebody was told they
      * were owed after they had left.
      */
+    /**
+     * Whole months served in the employment being settled.
+     *
+     * The employment period covering their last day, not their hire date.
+     * Somebody rehired has a hire date belonging to the stretch they are
+     * working now, which says nothing about the one being settled — Hazel's
+     * read 10 November while her settlement covered September and October.
+     *
+     * Falls back to the hire date when no period covers the separation, which
+     * is only true for records that predate employment history. Null when
+     * even that is missing, and a null is never refused a thirteenth month:
+     * not knowing how long somebody served is not a reason to pay them less.
+     */
+    protected function monthsServed(Employee $employee): ?int
+    {
+        $period = $employee->employmentPeriods
+            ->first(fn ($p) => $p->covers($employee->separation_date));
+
+        if ($period) {
+            return (int) $period->started_on->diffInMonths($employee->separation_date);
+        }
+
+        return $employee->hire_date
+            ? (int) $employee->hire_date->diffInMonths($employee->separation_date)
+            : null;
+    }
+
     public function record(Employee $employee, ?User $actor = null, ?string $note = null): FinalPay
     {
         $figures = $this->preview($employee);
@@ -357,6 +401,7 @@ class FinalPayService
         $finalPay->update([
             'basic_earned' => $figures['basic_earned'],
             'thirteenth_month' => $figures['thirteenth_month'],
+            'months_served' => $figures['months_served'],
             'unpaid_from' => $figures['unpaid_from'],
             'unpaid_days' => $figures['unpaid_days'],
             'unpaid_salary' => $figures['unpaid_salary'],

@@ -23,7 +23,7 @@ class FinalPay extends Model
     public const CANCELLED = 'cancelled';
 
     protected $fillable = [
-        'employee_id', 'separation_date', 'for_year',
+        'employee_id', 'separation_date', 'for_year', 'months_served',
         'unpaid_from', 'unpaid_days', 'unpaid_salary',
         'unpaid_night_differential', 'unpaid_overtime', 'expected_release_on',
         'basic_earned', 'thirteenth_month',
@@ -63,6 +63,26 @@ class FinalPay extends Model
     public function clearedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'cleared_by_user_id');
+    }
+
+    /**
+     * Why there is nothing against the thirteenth month, when there is not.
+     *
+     * A zero on its own reads as an oversight. Saying they served two months
+     * against a four-month rule answers the question before it is asked, and
+     * answers it the same way in six months when nobody remembers the policy
+     * changing.
+     */
+    public function thirteenthMonthShortfallReason(): ?string
+    {
+        $minimum = (float) PayrollSetting::number('final_pay_thirteenth_month_min_months', 0);
+
+        if ((float) $this->thirteenth_month > 0 || $this->months_served === null || $minimum <= 0) {
+            return null;
+        }
+
+        return 'Served ' . $this->months_served . ' month(s), under the '
+            . rtrim(rtrim(number_format($minimum, 1), '0'), '.') . '-month minimum for a 13th month.';
     }
 
     /** The days they worked in the cutoff they left in. */

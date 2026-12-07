@@ -259,6 +259,14 @@ class StatutorySeeder extends Seeder
                 'group' => 'Leave',
             ],
             [
+                'key' => 'final_pay_thirteenth_month_min_months',
+                'value' => '4',
+                'label' => 'Months served before a leaver earns a 13th month',
+                'description' => 'A settlement pays a pro-rated 13th month only once the employee served at least this many months. Counted over the employment being settled. 0 pays it to everybody. Only affects final pay, never an active employee\'s December run.',
+                'type' => 'decimal',
+                'group' => 'Final Pay',
+            ],
+            [
                 'key' => 'overbreak_deduction_enabled',
                 'value' => '0',
                 'label' => 'Deduct for exceeding break time',
