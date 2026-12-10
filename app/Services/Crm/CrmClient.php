@@ -47,7 +47,7 @@ class CrmClient
                 'body' => str($response->body())->limit(500)->toString(),
             ]);
 
-            throw CrmUnavailable::rejected($response->status());
+            throw CrmUnavailable::rejected($response->status(), $response->body());
         }
 
         $decoded = $response->json();

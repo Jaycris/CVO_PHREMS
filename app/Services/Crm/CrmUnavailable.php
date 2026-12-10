@@ -51,14 +51,77 @@ class CrmUnavailable extends RuntimeException
         return new self('Could not reach the CRM. ' . $detail);
     }
 
-    public static function rejected(int $status): self
+    /**
+     * The CRM said no.
+     *
+     * Its own words are repeated when it supplied any. A bare "HTTP 422" sends
+     * whoever reads it to the server log to find out which field the CRM
+     * objected to, and the one person who can act on it — whoever maintains
+     * the agent's record in the CRM — has no log to read.
+     */
+    public static function rejected(int $status, ?string $body = null): self
     {
+        $reason = static::reasonFrom($body);
+
         return match (true) {
             $status === 401 || $status === 403 => new self('The CRM refused this app\'s token. Ask IT to check CRM_HRIS_API_TOKEN.', $status),
             $status === 404 => new self('The CRM has no commission record for this agent and month.', $status),
             $status >= 500 => new self('The CRM had an error answering. Try again shortly.', $status),
+            $reason !== null => new self("The CRM rejected the request (HTTP {$status}): {$reason}", $status),
             default => new self("The CRM rejected the request (HTTP {$status}).", $status),
         };
+    }
+
+    /**
+     * The explanation out of a rejection body, if there is one.
+     *
+     * Field errors are preferred over the summary line: a validation failure
+     * answers "the given data was invalid" at the top and names the actual
+     * field underneath, and only the second half is worth reading.
+     *
+     * Anything unparseable gives null rather than a guess — half a JSON blob
+     * on an agent's screen is worse than no detail at all.
+     */
+    protected static function reasonFrom(?string $body): ?string
+    {
+        if ($body === null || trim($body) === '') {
+            return null;
+        }
+
+        $decoded = json_decode($body, true);
+
+        if (! is_array($decoded)) {
+            return null;
+        }
+
+        $parts = [];
+
+        foreach ((array) ($decoded['errors'] ?? []) as $messages) {
+            foreach ((array) $messages as $message) {
+                if (is_string($message) && trim($message) !== '') {
+                    $parts[] = trim($message);
+                }
+            }
+        }
+
+        if ($parts === []) {
+            foreach (['message', 'error', 'detail', 'reason'] as $key) {
+                $value = $decoded[$key] ?? null;
+
+                if (is_string($value) && trim($value) !== '') {
+                    $parts[] = trim($value);
+                    break;
+                }
+            }
+        }
+
+        if ($parts === []) {
+            return null;
+        }
+
+        // Capped: this reaches a page, and a CRM that answers with an essay
+        // should not push the rest of the row off the screen.
+        return str(implode(' ', array_unique($parts)))->squish()->limit(200)->toString();
     }
 
     public static function malformed(string $detail): self
