@@ -277,7 +277,7 @@ class CommissionRunService
                 app(CommissionProfileMirror::class)->apply($employee, $slip);
             }
 
-            DB::transaction(function () use ($run, $employee, $slip, $error, &$totals, $collectable) {
+            DB::transaction(function () use ($run, $employee, $slip, $error, &$totals, $collectable, $collectableCash) {
                 $record = CommissionSlip::updateOrCreate(
                     ['commission_run_id' => $run->id, 'employee_id' => $employee->id],
                     $this->slipAttributes($employee, $slip, $error),
