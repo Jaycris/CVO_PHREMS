@@ -4,7 +4,9 @@ namespace App\Observers;
 
 use App\Models\Employee;
 use App\Models\EmploymentPeriod;
+use App\Models\Regularization;
 use App\Models\User;
+use App\Services\RegularizationService;
 
 class EmployeeObserver
 {
@@ -23,6 +25,33 @@ class EmployeeObserver
      * nothing, and no amount of re-saving would ever catch them up. The
      * company email is the address of record, so the login follows it.
      */
+    /**
+     * Nobody becomes Regular by editing a dropdown.
+     *
+     * Regular status decides whether leave is paid and who receives a year of
+     * credits every 1 January, and the policy is that management approves it.
+     * Hiding the option on the edit form expresses that; this enforces it, so
+     * an import, a console one-liner or a second form cannot quietly go round
+     * the queue. RegularizationService raises the flag when the approval is
+     * the thing doing the writing.
+     */
+    public function updating(Employee $employee): void
+    {
+        if (RegularizationService::$applying) {
+            return;
+        }
+
+        if (! $employee->isDirty('employment_status')) {
+            return;
+        }
+
+        abort_if(
+            $employee->employment_status === Regularization::REGULAR,
+            403,
+            'Making someone Regular needs management approval. Recommend them for regularization instead.',
+        );
+    }
+
     public function updated(Employee $employee): void
     {
         $this->closePeriodWhenTheyLeave($employee);

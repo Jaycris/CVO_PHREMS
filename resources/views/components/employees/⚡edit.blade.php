@@ -196,7 +196,14 @@ new #[Layout('layouts.app')] class extends Component
             'hire_date' => ['required', 'date'],
             'basic_salary' => ['required', 'numeric', 'min:0'],
             'allowance' => ['nullable', 'numeric', 'min:0'],
-            'employment_status' => ['required', 'in:Probationary,Regular,Contract,Training'],
+            /*
+             * Regular is only an allowed answer here for somebody who already
+             * is — otherwise editing their phone number would be a save that
+             * tries to change their status back. Becoming Regular goes through
+             * the approval queue, and EmployeeObserver refuses it either way.
+             */
+            'employment_status' => ['required', 'in:Probationary,Contract,Training'
+                . ($this->employee->isRegular() ? ',Regular' : '')],
             'reports_to_id' => ['nullable', 'exists:employees,id'],
         ];
 
@@ -511,11 +518,21 @@ new #[Layout('layouts.app')] class extends Component
                         <x-label>Employment Status</x-label>
                         <x-select wire:model="employment_status">
                             <option value="Probationary">Probationary</option>
-                            <option value="Regular">Regular</option>
+                            {{-- Offered only to somebody who already is, so an
+                                 ordinary edit does not demote them. --}}
+                            @if ($employee->isRegular())
+                                <option value="Regular">Regular</option>
+                            @endif
                             <option value="Contract">Contract</option>
                             <option value="Training">Training</option>
                         </x-select>
-                        <p class="mt-1 text-xs font-medium text-[#778599]">Their standing in the company.</p>
+                        <p class="mt-1 text-xs font-medium text-[#778599]">
+                            @if ($employee->isRegular())
+                                Their standing in the company.
+                            @else
+                                Their standing in the company. Regular is not set here — it is granted by management through Regularizations.
+                            @endif
+                        </p>
                         @error('employment_status') <p class="mt-1.5 text-sm text-red-600 dark:text-red-400">{{ $message }}</p> @enderror
                     </div>
                     <div class="min-w-0">

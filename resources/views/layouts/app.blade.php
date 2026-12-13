@@ -72,7 +72,7 @@
                      */
                     $showOrganization = auth()->user()->canAny(['org.departments.manage', 'org.positions.manage']);
                     $showPeople = auth()->user()->canAny([
-                        'employees.manage', 'users.manage', 'schedules.manage',
+                        'employees.manage', 'employees.regularize', 'users.manage', 'schedules.manage',
                         'attendance.view_all', 'attendance.offsite.manage',
                         'leave.types.manage', 'cash_advances.manage',
                         'requests.types.manage', 'holidays.manage',
@@ -126,6 +126,9 @@
                         @endcan
                         @can('employees.manage')
                             <x-nav-link :href="route('employees.index')" :active="request()->routeIs('employees.*')" icon="people-group">Employees</x-nav-link>
+                        @endcan
+                        @can('regularizations.open')
+                            <x-nav-link :href="route('regularizations.index')" :active="request()->routeIs('regularizations.*')" icon="clipboard">Regularizations</x-nav-link>
                         @endcan
                         @can('users.manage')
                             <x-nav-link :href="route('users.index')" :active="request()->routeIs('users.*')" icon="users">Users</x-nav-link>
@@ -235,6 +238,7 @@
                         request()->routeIs('my-reimbursements') => 'My Reimbursement',
                         request()->routeIs('reimbursements.*') => 'Reimbursement Record',
                         request()->routeIs('bank-details.*') => 'Bank Details',
+                        request()->routeIs('regularizations.*') => 'Regularizations',
                         request()->routeIs('my-commission') => 'My Commission',
                         request()->routeIs('commissions.run-show') => 'Commission Run',
                         request()->routeIs('commissions.advances') => 'Commission Advances',

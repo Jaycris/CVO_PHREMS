@@ -98,6 +98,13 @@ class AppServiceProvider extends ServiceProvider
             'commissions.slips.send',
         ]));
 
+        // Two jobs, one screen: HR puts people forward and management decides.
+        // Each half is gated separately on the page itself.
+        Gate::define('regularizations.open', fn (User $user) => $user->canAny([
+            'employees.manage',
+            'employees.regularize',
+        ]));
+
         // The login address follows the company address, whichever screen
         // changed it.
         Employee::observe(EmployeeObserver::class);

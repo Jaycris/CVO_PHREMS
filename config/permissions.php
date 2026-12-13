@@ -43,6 +43,13 @@ return [
         'People' => [
             'recruitment.manage' => 'Recruitment — open roles, applicants and hiring',
             'employees.manage' => 'Employees — view the directory, onboard and edit records',
+            /*
+             * Kept apart from employees.manage on purpose, like
+             * leave.opening_balance.manage. Regular status decides whether
+             * leave is paid and who receives a year of credits every
+             * 1 January, so it is a decision rather than an edit.
+             */
+            'employees.regularize' => 'Regularization — approve or decline making an employee Regular (give this to the CEO or COO)',
             'employees.birthdays.notify' => 'Birthdays — be told a week before an employee\'s birthday, and by text the day before (give this to HR, the CEO and the COO)',
             'users.manage' => 'Users — create sign-in accounts and grant access',
         ],

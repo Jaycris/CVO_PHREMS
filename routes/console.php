@@ -10,6 +10,15 @@ Artisan::command('inspire', function () {
 
 Schedule::command('leave:run-monthly-accrual')->dailyAt('01:00');
 
+/*
+ * Before the accrual, deliberately. An approval dated today should be Regular
+ * by the time anything counts who is Regular — and on 1 January that count
+ * hands out a year of leave credits.
+ */
+Schedule::command('employees:apply-regularizations')
+    ->dailyAt('00:30')
+    ->withoutOverlapping();
+
 // Morning rather than overnight: a birthday reminder landing at 1am is read
 // at the same time as everything else and buried by it.
 Schedule::command('employees:notify-birthdays')

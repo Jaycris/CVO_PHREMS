@@ -150,6 +150,10 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::livewire('/bank-details', 'bank-details.index')->name('bank-details.index');
     });
 
+    Route::middleware('can:regularizations.open')->group(function () {
+        Route::livewire('/regularizations', 'employees.regularizations')->name('regularizations.index');
+    });
+
     Route::middleware('can:reimbursements.view_all')->group(function () {
         Route::livewire('/reimbursements', 'reimbursements.index')->name('reimbursements.index');
     });

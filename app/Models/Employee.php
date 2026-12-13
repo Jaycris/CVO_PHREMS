@@ -431,6 +431,14 @@ class Employee extends Model
         return $this->scheduleAssignmentForDate(Carbon::today());
     }
 
+    /**
+     * Every time management was asked to make them Regular, and what was said.
+     */
+    public function regularizations(): HasMany
+    {
+        return $this->hasMany(Regularization::class)->latest('id');
+    }
+
     public function employmentPeriods(): HasMany
     {
         return $this->hasMany(EmploymentPeriod::class)->orderBy('started_on');
