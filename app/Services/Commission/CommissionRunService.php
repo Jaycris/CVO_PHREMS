@@ -30,6 +30,7 @@ class CommissionRunService
     public function __construct(
         protected CommissionSlipService $crm,
         protected CommissionAdvanceService $advances = new CommissionAdvanceService,
+        protected \App\Services\CashAdvanceService $cashAdvances = new \App\Services\CashAdvanceService,
     ) {}
 
     /**
@@ -228,6 +229,10 @@ class CommissionRunService
          */
         $this->advances->reverseForRun($run->id);
 
+        // Cash advances an agent asked to repay out of commission are released
+        // the same way, or recomputing would charge them again.
+        $this->cashAdvances->reverseForCommissionRun($run->id);
+
         $start = $run->period_start;
         $end = $run->period_end;
         $totals = ['usd' => 0.0, 'php' => 0.0, 'hold' => 0.0, 'net' => 0.0];
@@ -242,6 +247,13 @@ class CommissionRunService
          * inside the loop.
          */
         $collectable = $this->advances->collectableFor(now())->groupBy('employee_id');
+
+        /*
+         * Cash advances the approver routed to commission. A sales agent's
+         * salary is often the smaller half of their pay, so an instalment that
+         * swallows a take-home comes out of the month's commission instead.
+         */
+        $collectableCash = $this->cashAdvances->collectableFromCommission(now())->groupBy('employee_id');
 
         foreach ($employees as $employee) {
             // Outside the transaction on purpose — an HTTP call held inside one
@@ -305,7 +317,11 @@ class CommissionRunService
                     $totals['hold'] += (float) ($slip->cardHoldAmount ?? 0);
                 }
 
-                $this->collectAdvances($record, $collectable->get($employee->id));
+                $this->collectAdvances(
+                    $record,
+                    $collectable->get($employee->id),
+                    $collectableCash->get($employee->id),
+                );
 
                 // Last, so what a person typed is applied to the figure the
                 // CRM and the advance between them arrived at.
@@ -347,11 +363,17 @@ class CommissionRunService
      *
      * @param  Collection<int, \App\Models\CommissionAdvance>|null  $advances
      */
-    protected function collectAdvances(CommissionSlip $slip, ?Collection $advances): float
-    {
+    protected function collectAdvances(
+        CommissionSlip $slip,
+        ?Collection $advances,
+        ?Collection $cashAdvances = null,
+    ): float {
         $net = round((float) $slip->net_commission, 2);
 
-        if ($advances === null || $advances->isEmpty()) {
+        $nothingToCollect = ($advances === null || $advances->isEmpty())
+            && ($cashAdvances === null || $cashAdvances->isEmpty());
+
+        if ($nothingToCollect) {
             if ((float) $slip->advance_deduction !== 0.0) {
                 $slip->update(['advance_deduction' => 0]);
             }
@@ -361,8 +383,27 @@ class CommissionRunService
 
         $taken = 0.0;
 
-        foreach ($advances as $advance) {
+        foreach ($advances ?? [] as $advance) {
             $payment = $this->advances->applyToSlip($advance, $slip, $slip->commissionRun->period_end, $net - $taken);
+
+            $taken += (float) ($payment?->amount ?? 0);
+        }
+
+        /*
+         * Second, so a commission advance — money paid against this very
+         * commission — is recovered before a cash advance that merely elected
+         * to be collected here. Both stop at what the slip can bear; whatever
+         * is left stays on the balance, and for a cash advance payroll picks
+         * up the difference at the next cutoff.
+         */
+        foreach ($cashAdvances ?? [] as $advance) {
+            $payment = $this->cashAdvances->applyToSlip(
+                $advance,
+                $slip->commission_run_id,
+                $slip->id,
+                $slip->commissionRun->period_end,
+                $net - $taken,
+            );
 
             $taken += (float) ($payment?->amount ?? 0);
         }
@@ -594,6 +635,10 @@ class CommissionRunService
         // Give back whatever this run collected, or the agent would still owe
         // it and have no slip showing they had paid.
         $this->advances->reverseForRun($run->id);
+
+        // Cash advances an agent asked to repay out of commission are released
+        // the same way, or recomputing would charge them again.
+        $this->cashAdvances->reverseForCommissionRun($run->id);
 
         // Hard-deleted so the month is free for a corrected run — the unique
         // key on the run type and period would otherwise block it forever.

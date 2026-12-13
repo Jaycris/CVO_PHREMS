@@ -676,6 +676,25 @@ class PayrollService
 
         $ceiling = $clampNegative ? (float) $payslip->net_pay : PHP_FLOAT_MAX;
 
+        /*
+         * An advance the agent asked to repay from commission still appears
+         * here, because a lean commission run must not leave it stalled. It
+         * takes only the part commission did not cover this period — so the
+         * deduction shows on their payslip exactly when their commission
+         * failed to pay it, and never on top of a run that did.
+         */
+        if ($advance->isRepaidFromCommission()) {
+            $ceiling = min($ceiling, $advance->instalmentAfterCommission(
+                $ceiling,
+                $run->period_start,
+                $run->period_end,
+            ));
+
+            if ($ceiling <= 0) {
+                return;
+            }
+        }
+
         $payment = $this->cashAdvances->applyToPayslip(
             $advance,
             $run->id,

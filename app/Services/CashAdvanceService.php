@@ -28,10 +28,16 @@ class CashAdvanceService
         ?string $referenceNo = null,
         string $source = 'hr_recorded',
         string $deductionPlan = 'split_two_cutoffs',
+        string $repayFrom = CashAdvance::FROM_PAYROLL,
     ): CashAdvance {
         abort_if($principal <= 0, 422, 'The advance amount must be greater than zero.');
         abort_if($perCutoff <= 0, 422, 'The per-cutoff deduction must be greater than zero.');
         abort_if($perCutoff > $principal, 422, 'The per-cutoff deduction cannot exceed the advance amount.');
+        abort_unless(
+            in_array($repayFrom, [CashAdvance::FROM_PAYROLL, CashAdvance::FROM_COMMISSION], true),
+            422,
+            'An advance is repaid from payroll or from commission.',
+        );
 
         return CashAdvance::create([
             'employee_id' => $employee->id,
@@ -42,6 +48,7 @@ class CashAdvanceService
             'status' => 'active',
             'source' => $source,
             'deduction_plan' => $deductionPlan,
+            'repay_from' => $repayFrom,
             'approved_by_user_id' => $actor?->id,
             'note' => $note,
         ]);
@@ -138,6 +145,76 @@ class CashAdvanceService
             $this->refreshStatus($advance->fresh());
 
             return $payment;
+        });
+    }
+
+    /**
+     * Deducts from a commission slip instead of a payslip.
+     *
+     * The mirror of applyToPayslip, against the same balance. Agents asked to
+     * have an advance come out of commission rather than salary; keeping one
+     * balance is what lets payroll make up a lean run's shortfall without
+     * charging them twice for the same instalment.
+     */
+    public function applyToSlip(
+        CashAdvance $advance,
+        int $commissionRunId,
+        int $commissionSlipId,
+        Carbon|string $paidOn,
+        float $netCeiling,
+    ): ?CashAdvancePayment {
+        if ($advance->status !== 'active' || $advance->isSettled()) {
+            return null;
+        }
+
+        $amount = $advance->commissionInstalmentFor($netCeiling);
+
+        if ($amount <= 0) {
+            return null;
+        }
+
+        return DB::transaction(function () use ($advance, $commissionRunId, $commissionSlipId, $paidOn, $amount) {
+            $payment = CashAdvancePayment::updateOrCreate(
+                ['cash_advance_id' => $advance->id, 'commission_slip_id' => $commissionSlipId],
+                [
+                    'commission_run_id' => $commissionRunId,
+                    'amount' => $amount,
+                    'paid_on' => Carbon::parse($paidOn)->toDateString(),
+                ]
+            );
+
+            $this->refreshStatus($advance->fresh());
+
+            return $payment;
+        });
+    }
+
+    /** Every advance a commission run should collect against. */
+    public function collectableFromCommission(Carbon|string $asOf): Collection
+    {
+        return CashAdvance::activeOn($asOf)
+            ->where('repay_from', CashAdvance::FROM_COMMISSION)
+            ->with(['employee', 'payments'])
+            ->get()
+            ->reject(fn (CashAdvance $advance) => $advance->isSettled())
+            ->values();
+    }
+
+    /** The commission twin of reverseForRun, so recomputing a run is safe. */
+    public function reverseForCommissionRun(int $commissionRunId): int
+    {
+        return DB::transaction(function () use ($commissionRunId) {
+            $advanceIds = CashAdvancePayment::forCommissionRun($commissionRunId)
+                ->pluck('cash_advance_id')
+                ->unique();
+
+            $deleted = CashAdvancePayment::forCommissionRun($commissionRunId)->delete();
+
+            CashAdvance::whereIn('id', $advanceIds)
+                ->get()
+                ->each(fn (CashAdvance $advance) => $this->refreshStatus($advance));
+
+            return $deleted;
         });
     }
 
@@ -288,6 +365,7 @@ class CashAdvanceService
         ?string $deductionPlan = null,
         ?string $note = null,
         ?string $startDate = null,
+        string $repayFrom = CashAdvance::FROM_PAYROLL,
     ): void {
         abort_unless($request->isPending(), 403, 'This request has already been decided.');
         abort_unless($this->canApprove($actor), 403, 'Only the CEO/COO can approve a cash advance.');
@@ -303,7 +381,7 @@ class CashAdvanceService
             abort_if($amount <= 0, 422, 'The approved amount must be greater than zero.');
         }
 
-        DB::transaction(function () use ($request, $actor, $approved, $amount, $plan, $note, $startDate) {
+        DB::transaction(function () use ($request, $actor, $approved, $amount, $plan, $note, $startDate, $repayFrom) {
             // The heaviest one in the app. Approving opens a real cash advance,
             // so two approvals racing each other open two — the company hands
             // out the money twice and then recovers it twice from payslips.
@@ -324,6 +402,7 @@ class CashAdvanceService
                     $actor,
                     source: 'requested',
                     deductionPlan: $plan,
+                    repayFrom: $repayFrom,
                 );
             }
 

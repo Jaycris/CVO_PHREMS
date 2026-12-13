@@ -18,6 +18,13 @@ new #[Layout('layouts.app')] class extends Component
 
     public string $amount = '';
     public string $deductionPlan = 'split_two_cutoffs';
+
+    /*
+     * Chosen by whoever approves, not by whoever asks. A sales agent's salary
+     * is often the smaller half of their pay, so an instalment that swallows a
+     * take-home can come out of the month's commission instead.
+     */
+    public string $repayFrom = \App\Models\CashAdvance::FROM_PAYROLL;
     public string $neededBy = '';
     public string $reason = '';
 
@@ -67,6 +74,9 @@ new #[Layout('layouts.app')] class extends Component
         $this->decidingId = $request->id;
         $this->approvedAmount = (string) $request->effectiveAmount();
         $this->approvedPlan = $request->deduction_plan;
+        // Offered as the default only to somebody who actually earns
+        // commission; for everybody else there is nothing to take it from.
+        $this->repayFrom = \App\Models\CashAdvance::FROM_PAYROLL;
         $this->startDate = now()->toDateString();
         $this->decisionNote = '';
         $this->resetValidation();
@@ -99,6 +109,7 @@ new #[Layout('layouts.app')] class extends Component
                 'approvedAmount' => ['required', 'numeric', 'min:0.01'],
                 'approvedPlan' => ['required', 'in:' . implode(',', array_keys(CashAdvanceRequest::deductionPlans()))],
                 'startDate' => ['required', 'date'],
+                'repayFrom' => ['required', 'in:' . \App\Models\CashAdvance::FROM_PAYROLL . ',' . \App\Models\CashAdvance::FROM_COMMISSION],
             ]);
         }
 
@@ -110,18 +121,22 @@ new #[Layout('layouts.app')] class extends Component
             $approved ? $this->approvedPlan : null,
             $this->decisionNote ?: null,
             $approved ? $this->startDate : null,
+            $approved ? $this->repayFrom : \App\Models\CashAdvance::FROM_PAYROLL,
         );
 
-        $this->statusMessage = $approved
-            ? 'Approved. The advance is now in the register and HR has been notified.'
-            : 'Request declined.';
+        $this->statusMessage = match (true) {
+            ! $approved => 'Request declined.',
+            $this->repayFrom === \App\Models\CashAdvance::FROM_COMMISSION
+                => 'Approved. It will be taken from their commission runs, and from payroll only if a run falls short.',
+            default => 'Approved. The advance is now in the register and HR has been notified.',
+        };
 
         $this->closeDecision();
     }
 
     public function closeDecision(): void
     {
-        $this->reset(['decidingId', 'approvedAmount', 'approvedPlan', 'decisionNote']);
+        $this->reset(['decidingId', 'approvedAmount', 'approvedPlan', 'decisionNote', 'repayFrom']);
         $this->resetValidation();
         $this->showDecision = false;
     }
@@ -396,6 +411,23 @@ new #[Layout('layouts.app')] class extends Component
                 </div>
 
                 @if ($canApprove)
+                    <div>
+                        <x-label>Repaid from</x-label>
+                        <x-select wire:model.live="repayFrom">
+                            <option value="payroll">Payroll — deducted from their payslips</option>
+                            <option value="commission">Commission — deducted from their commission runs</option>
+                        </x-select>
+                        <p class="mt-1 text-xs font-medium text-[#778599]">
+                            @if ($repayFrom === \App\Models\CashAdvance::FROM_COMMISSION)
+                                Each commission run takes as much of the balance as it can bear. If a run falls short,
+                                payroll collects the difference at the next cutoff, so it is never deducted twice.
+                            @else
+                                The usual: taken from their payslips on the plan above.
+                            @endif
+                        </p>
+                        @error('repayFrom') <p class="mt-1.5 text-sm text-red-600 dark:text-red-400">{{ $message }}</p> @enderror
+                    </div>
+
                     <div>
                         <x-label>Start Deducting From</x-label>
                         <x-input wire:model="startDate" type="date" />

@@ -167,6 +167,13 @@ new #[Layout('layouts.app')] class extends Component
                                     {{ $advance->source === 'requested' ? 'Approved request' : 'Recorded by HR' }}
                                     &middot; {{ $advance->deduction_plan === 'full_next_payroll' ? 'one cutoff' : 'two cutoffs' }}
                                 </span>
+                                @if ($advance->isRepaidFromCommission())
+                                    {{-- Worth saying on the register: anyone chasing this balance needs to
+                                         know it comes off commission runs first, not off the payslips. --}}
+                                    <span class="mt-1 block text-xs font-semibold text-brand-700 dark:text-brand-400">
+                                        From commission
+                                    </span>
+                                @endif
                             </td>
                             <td class="px-4 py-3 font-medium text-[#65758c] dark:text-white">
                                 {{ $advance->employee->fullName() ?: $advance->employee->employee_id }}
