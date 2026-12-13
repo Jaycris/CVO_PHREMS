@@ -76,6 +76,24 @@ class ThirteenthMonthService
 
         return Employee::where('include_in_payroll', true)
             ->whereNotIn('id', $settled)
+            /*
+             * And anybody who has left, settled or not.
+             *
+             * The check above only catches people whose final pay has already
+             * been prepared. Somebody terminated last month whose settlement
+             * is still to be worked out was landing in the December run, which
+             * is wrong twice over: Final Pay computes their thirteenth month
+             * again, so they are paid for the same months a second time, and
+             * the December run has no four-month minimum, so it pays a leaver
+             * the company policy says is owed nothing.
+             *
+             * Dated rather than merely "has a last day", because leaving in
+             * January does not take back the year just worked. Regular payroll
+             * draws the same line in Employee::scopeForPayroll.
+             */
+            ->where(fn ($query) => $query
+                ->whereNull('separation_date')
+                ->orWhereDate('separation_date', '>', "{$year}-12-31"))
             ->orderBy('employee_id')
             ->get()
             ->map(function (Employee $employee) use ($year) {
@@ -109,22 +127,35 @@ class ThirteenthMonthService
         abort_if($rows->isEmpty(), 422, 'No employee has any basic pay recorded for ' . $year . '.');
 
         return DB::transaction(function () use ($year, $rows, $actor) {
-            $run = PayrollRun::firstOrCreate(
-                [
-                    'run_type' => 'thirteenth_month',
-                    'period_start' => "{$year}-01-01",
-                    'period_end' => "{$year}-12-31",
-                ],
-                [
-                    'cutoff' => null,
-                    'pay_date' => "{$year}-12-15",
-                    'status' => 'draft',
-                ]
-            );
+            /*
+             * Looked up by date rather than with firstOrCreate.
+             *
+             * period_start is cast to a date and stored with a midnight time.
+             * firstOrCreate matches on the raw value, so "2026-01-01" never
+             * equals "2026-01-01 00:00:00" and the second Rebuild tries to
+             * insert a run that already exists — straight into the unique key
+             * on run_type and period. MySQL hides this by coercing the string;
+             * SQLite does not, and the fix is the same either way.
+             */
+            $run = PayrollRun::where('run_type', 'thirteenth_month')
+                ->whereDate('period_start', "{$year}-01-01")
+                ->whereDate('period_end', "{$year}-12-31")
+                ->first();
+
+            $opened = $run === null;
+
+            $run ??= PayrollRun::create([
+                'run_type' => 'thirteenth_month',
+                'period_start' => "{$year}-01-01",
+                'period_end' => "{$year}-12-31",
+                'cutoff' => null,
+                'pay_date' => "{$year}-12-15",
+                'status' => 'draft',
+            ]);
 
             abort_unless($run->isMutable(), 403, 'The ' . $year . ' thirteenth month run is already locked.');
 
-            if ($run->wasRecentlyCreated) {
+            if ($opened) {
                 $run->log('opened', 'Thirteenth month for ' . $year);
             }
 

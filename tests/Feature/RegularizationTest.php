@@ -331,6 +331,60 @@ class RegularizationTest extends TestCase
     }
 
     #[Test]
+    public function the_reset_can_be_told_to_leave_people_as_they_are(): void
+    {
+        // The CEO and COO approve these; putting them in their own queue to
+        // approve themselves is theatre, not a control.
+        $boss = Employee::factory()->create([
+            'employment_status' => 'Regular',
+            'employee_id' => 'EMP-2043',
+        ]);
+        $other = Employee::factory()->create([
+            'employment_status' => 'Regular',
+            'employee_id' => 'EMP-9999',
+        ]);
+
+        $this->artisan('phrems:reset-regularizations', ['--apply' => true, '--except' => 'EMP-2043'])
+            ->assertSuccessful();
+
+        $this->assertSame('Regular', $boss->fresh()->employment_status);
+        $this->assertSame('Probationary', $other->fresh()->employment_status);
+        $this->assertSame(1, Regularization::count());
+    }
+
+    #[Test]
+    public function the_reset_accepts_several_ids_to_leave_alone(): void
+    {
+        Employee::factory()->create(['employment_status' => 'Regular', 'employee_id' => 'EMP-2043']);
+        Employee::factory()->create(['employment_status' => 'Regular', 'employee_id' => 'EMP-6756']);
+
+        $this->artisan('phrems:reset-regularizations', ['--apply' => true, '--except' => 'EMP-2043, EMP-6756'])
+            ->assertSuccessful();
+
+        $this->assertSame(0, Regularization::count());
+        $this->assertSame(2, Employee::where('employment_status', 'Regular')->count());
+    }
+
+    #[Test]
+    public function a_misspelled_id_stops_the_reset_rather_than_ignoring_it(): void
+    {
+        /*
+         * The dangerous failure. Silently ignoring an unknown ID would revert
+         * the very person the command was told to protect.
+         */
+        $boss = Employee::factory()->create([
+            'employment_status' => 'Regular',
+            'employee_id' => 'EMP-2043',
+        ]);
+
+        $this->artisan('phrems:reset-regularizations', ['--apply' => true, '--except' => 'EMP-2403'])
+            ->assertFailed();
+
+        $this->assertSame('Regular', $boss->fresh()->employment_status);
+        $this->assertSame(0, Regularization::count());
+    }
+
+    #[Test]
     public function the_reset_leaves_people_who_have_left_alone(): void
     {
         // Their status is history. Changing it would rewrite what they were

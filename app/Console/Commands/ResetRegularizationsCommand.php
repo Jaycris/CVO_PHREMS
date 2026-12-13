@@ -28,7 +28,8 @@ class ResetRegularizationsCommand extends Command
 {
     protected $signature = 'phrems:reset-regularizations
                             {--apply : Actually make the changes}
-                            {--to=Probationary : What to set them to meanwhile}';
+                            {--to=Probationary : What to set them to meanwhile}
+                            {--except= : Employee IDs to leave Regular, comma separated}';
 
     protected $description = 'Send every current Regular employee back through the approval queue';
 
@@ -42,11 +43,40 @@ class ResetRegularizationsCommand extends Command
             return self::FAILURE;
         }
 
+        /*
+         * Left alone entirely rather than queued.
+         *
+         * Meant for the people who would otherwise have to approve
+         * themselves — the CEO and COO are the approvers, and putting them in
+         * their own queue is theatre, not a control.
+         */
+        $except = collect(explode(',', (string) $this->option('except')))
+            ->map(fn (string $id) => trim($id))
+            ->filter()
+            ->values();
+
         $employees = Employee::query()
             ->where('employment_status', Regularization::REGULAR)
             ->whereNull('separation_date')
+            ->when($except->isNotEmpty(), fn ($query) => $query->whereNotIn('employee_id', $except->all()))
             ->orderBy('employee_id')
             ->get();
+
+        if ($except->isNotEmpty()) {
+            $found = Employee::whereIn('employee_id', $except->all())->pluck('employee_id');
+            $missing = $except->diff($found);
+
+            // Said out loud, because a typo here silently reverts somebody the
+            // command was told to protect.
+            if ($missing->isNotEmpty()) {
+                $this->error('No employee has ID: ' . $missing->implode(', ') . '. Check the spelling before using --apply.');
+
+                return self::FAILURE;
+            }
+
+            $this->line('Leaving Regular, untouched: ' . $found->implode(', '));
+            $this->newLine();
+        }
 
         if ($employees->isEmpty()) {
             $this->info('No active employee is marked Regular. Nothing to do.');
