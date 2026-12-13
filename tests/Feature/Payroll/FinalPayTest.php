@@ -199,12 +199,42 @@ class FinalPayTest extends PayrollTestCase
     }
 
     #[Test]
-    public function a_cancelled_settlement_puts_them_back_in_december(): void
+    public function a_cancelled_settlement_alone_does_not_put_a_leaver_back_in_december(): void
     {
+        /*
+         * This assertion used to run the other way, and that was the bug.
+         *
+         * Having a settlement on file was the only thing keeping a leaver out
+         * of December, so somebody terminated with no settlement prepared yet
+         * sailed into the run — reported on EMP-7177. They would be paid a
+         * thirteenth month there and again when Final Pay computed their
+         * settlement, and December has no four-month minimum, so a leaver the
+         * policy says is owed nothing would be paid anyway.
+         *
+         * Cancelling a settlement does not un-leave anybody. The last day is
+         * what decides, which is the same field ordinary payroll reads in
+         * Employee::scopeForPayroll.
+         */
         $employee = $this->leaver();
         $final = $this->service()->record($employee, $this->hr);
 
         $this->service()->cancel($final);
+
+        $rows = app(ThirteenthMonthService::class)->preview(2026);
+
+        $this->assertFalse($rows->contains(fn (array $row) => $row['employee']->is($employee)));
+    }
+
+    #[Test]
+    public function undoing_the_separation_puts_them_back_in_december(): void
+    {
+        // What the old test was reaching for: they are not leaving after all.
+        // Clearing the last day is what says so, and it is already what puts
+        // somebody back on ordinary payroll.
+        $employee = $this->leaver();
+        $this->service()->cancel($this->service()->record($employee, $this->hr));
+
+        $employee->update(['separation_date' => null]);
 
         $rows = app(ThirteenthMonthService::class)->preview(2026);
 
