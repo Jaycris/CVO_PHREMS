@@ -16,6 +16,10 @@ class DatabaseSeeder extends Seeder
     public function run(): void
     {
         $this->call(RoleSeeder::class);
+
+        // After RoleSeeder, which is what creates the permission it hands out.
+        $this->call(RegularizationApproverSeeder::class);
+
         $this->call(AppSettingSeeder::class);
         $this->call(LeaveTypeSeeder::class);
         $this->call(HolidaySeeder::class);
