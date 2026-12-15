@@ -8,6 +8,7 @@ use App\Models\AttendanceDay;
 use App\Models\Employee;
 use App\Models\PayrollRun;
 use App\Models\User;
+use App\Models\WorkSchedule;
 use App\Services\Concerns\SerialisesConcurrentWrites;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -52,8 +53,10 @@ class AttendanceCorrectionService
 
         $this->guardAgainstSettledPayroll($date);
 
-        $in = $this->moment($date, $timeIn);
-        $out = $this->moment($date, $timeOut);
+        $schedule = $employee->scheduleAssignmentForDate($date)?->workSchedule;
+
+        $in = $this->moment($date, $timeIn, $schedule, 'start');
+        $out = $this->moment($date, $timeOut, $schedule, 'end');
 
         /*
          * A shift ending before it started is a night shift that ran past
@@ -63,6 +66,8 @@ class AttendanceCorrectionService
         if ($in && $out && $out->lessThanOrEqualTo($in)) {
             $out->addDay();
         }
+
+        $this->guardAgainstAnImpossibleShift($in, $out, $schedule);
 
         if ($out && ! $in) {
             throw ValidationException::withMessages([
@@ -272,12 +277,109 @@ class AttendanceCorrectionService
     }
 
     /** Turns "21:00" on a work date into a full moment, or null. */
-    protected function moment(Carbon $date, ?string $time): ?Carbon
-    {
+    /**
+     * The moment a typed time refers to, which on a night shift is not always
+     * the work date.
+     *
+     * A 22:00-07:00 shift filed under Tuesday runs into Wednesday morning, so
+     * "02:02" typed against Tuesday means two in the morning on Wednesday. The
+     * form offers a plain clock time and cannot say which, and stamping
+     * everything on the work date is what put a clock-out a full day before
+     * its own shift ended — read downstream as 1440 minutes of undertime and
+     * deducted from a night worker's pay.
+     *
+     * Settled the way the punch clock settles it: the nearest scheduled start
+     * wins, and the clock-out is measured against the scheduled end the same
+     * way. Nearest rather than simply "before the start", because people
+     * arrive early — 21:50 against a 22:00 start is ten minutes early tonight,
+     * not twenty-three hours early tomorrow.
+     *
+     * Day shifts are untouched. There is no ambiguity to settle when the shift
+     * begins and ends on one date.
+     */
+    protected function moment(
+        Carbon $date,
+        ?string $time,
+        ?WorkSchedule $schedule = null,
+        string $against = 'start',
+    ): ?Carbon {
         if (blank($time)) {
             return null;
         }
 
-        return Carbon::parse($date->toDateString() . ' ' . $time);
+        $moment = Carbon::parse($date->toDateString() . ' ' . $time);
+
+        if (! $schedule?->crossesMidnight()) {
+            return $moment;
+        }
+
+        $anchor = Carbon::parse(
+            $date->toDateString() . ' ' . $schedule->start_time->format('H:i:s')
+        );
+
+        if ($against === 'end') {
+            $anchor = Carbon::parse(
+                $date->toDateString() . ' ' . $schedule->end_time->format('H:i:s')
+            )->addDay();
+        }
+
+        $tomorrow = $moment->copy()->addDay();
+
+        return abs($tomorrow->diffInMinutes($anchor)) < abs($moment->diffInMinutes($anchor))
+            ? $tomorrow
+            : $moment;
+    }
+
+    /**
+     * Refuses a shift far longer than the one the person is rostered for.
+     *
+     * The mistake this catches is typing PM for AM on a night shift: 21:50 to
+     * 19:00 looks like a shift ending before it started, so it rolls to the
+     * next day and books twenty-one hours. Nothing downstream questions it,
+     * and it reached a payslip as 19.8 hours worked.
+     *
+     * Generous on purpose — overtime is real and doubling the roster is still
+     * allowed. What it will not accept is a figure only a typo produces.
+     */
+    protected function guardAgainstAnImpossibleShift(?Carbon $in, ?Carbon $out, ?WorkSchedule $schedule): void
+    {
+        if (! $in || ! $out || ! $schedule) {
+            return;
+        }
+
+        $scheduled = $this->scheduledMinutes($schedule);
+        $worked = (int) floor($in->diffInMinutes($out));
+
+        if ($worked <= max($scheduled * 2, $scheduled + 240)) {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'timeOut' => sprintf(
+                'That is %s against a %s shift. Check the AM and PM — a night shift ending at 7 PM instead of 7 AM is what usually causes this.',
+                $this->readableHours($worked),
+                $this->readableHours($scheduled),
+            ),
+        ]);
+    }
+
+    protected function scheduledMinutes(WorkSchedule $schedule): int
+    {
+        $start = Carbon::parse('2000-01-01 ' . $schedule->start_time->format('H:i:s'));
+        $end = Carbon::parse('2000-01-01 ' . $schedule->end_time->format('H:i:s'));
+
+        if ($schedule->crossesMidnight()) {
+            $end->addDay();
+        }
+
+        return (int) floor($start->diffInMinutes($end));
+    }
+
+    protected function readableHours(int $minutes): string
+    {
+        $hours = intdiv($minutes, 60);
+        $rest = $minutes % 60;
+
+        return $rest === 0 ? "{$hours} hours" : "{$hours} hours {$rest} minutes";
     }
 }

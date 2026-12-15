@@ -113,15 +113,40 @@ class AttendanceDay extends Model
         }
 
         $schedule = $assignment->workSchedule;
+        $scheduledStart = Carbon::parse($this->work_date->toDateString() . ' ' . $schedule->start_time->format('H:i:s'));
         $scheduledEnd = Carbon::parse($this->work_date->toDateString() . ' ' . $schedule->end_time->format('H:i:s'));
 
         if ($schedule->crossesMidnight()) {
             $scheduledEnd->addDay();
         }
 
-        return $this->time_out->lt($scheduledEnd)
-            ? (int) floor($this->time_out->diffInMinutes($scheduledEnd))
-            : 0;
+        /*
+         * Clocking out before the shift began is not undertime — it is a row
+         * that does not describe this shift at all, and charging for it is
+         * how a night worker lost a full day's pay.
+         *
+         * A 22:00-07:00 shift whose clock-out was stamped 07:00 on the work
+         * date rather than the morning after sits a whole day before the
+         * scheduled end, so the plain subtraction read 1440 minutes — more
+         * undertime than there are minutes in the shift. Nothing is deducted
+         * for a row like that; it needs correcting, not charging.
+         */
+        if ($this->time_out->lessThanOrEqualTo($scheduledStart)) {
+            return 0;
+        }
+
+        if (! $this->time_out->lt($scheduledEnd)) {
+            return 0;
+        }
+
+        /*
+         * Bounded by the shift itself for the same reason. However wrong a
+         * row is, nobody can be shorter than the whole of their own shift,
+         * so a bad timestamp can never cost more than a day not worked.
+         */
+        $shiftMinutes = (int) floor($scheduledStart->diffInMinutes($scheduledEnd));
+
+        return min((int) floor($this->time_out->diffInMinutes($scheduledEnd)), $shiftMinutes);
     }
 
     public function totalBreakMinutes(): int
