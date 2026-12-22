@@ -25,7 +25,11 @@ use Illuminate\Support\Facades\Mail;
  * already pays the days they worked in their last cutoff, pro-rated to the
  * separation date, and paying it again would be paying twice. What the regular
  * run cannot do is the thirteenth month, because that is only run in December
- * and they will be gone.
+ * and they will usually be gone.
+ *
+ * Usually, not always. Somebody who leaves after December has already been
+ * paid for most of the year, so the settlement counts the whole year and
+ * then takes off whatever a thirteenth month run has handed them.
  */
 class FinalPayService
 {
@@ -82,9 +86,25 @@ class FinalPayService
          * Only leavers. An employee still here is paid theirs in December
          * whatever their tenure, and this does not go near that run.
          */
-        $thirteenth = $served !== null && $served < $minimum
+        $entitlement = $served !== null && $served < $minimum
             ? 0.0
             : round($basicForYear / 12, 2);
+
+        /*
+         * Less whatever a December run already handed them.
+         *
+         * Somebody who leaves after the thirteenth month has been paid was
+         * settled for the months up to that run, and the figure above counts
+         * those months again. Without this they are paid for most of the year
+         * twice — once in December and once on their way out.
+         *
+         * Never below zero. A leaver under the minimum is owed nothing more,
+         * which is not the same as owing the company a refund; clawing a
+         * December payment back out of a settlement is a decision for a
+         * person, not a subtraction in here.
+         */
+        $alreadyPaid = $this->thirteenthMonth->alreadyPaidFor($employee, $year);
+        $thirteenth = (float) max(0, round($entitlement - $alreadyPaid, 2));
 
         $owed = round($unpaid['unpaid_salary'] + $unpaid['unpaid_night_differential']
             + $unpaid['unpaid_overtime'] + $thirteenth, 2);
@@ -94,6 +114,12 @@ class FinalPayService
             'separation_date' => $employee->separation_date->toDateString(),
             'basic_earned' => $basicForYear,
             'thirteenth_month' => $thirteenth,
+            // Recorded, not merely subtracted: a settlement showing nothing
+            // against the thirteenth month has to be able to say which of the
+            // two reasons it is — already paid, or too short a service.
+            // Every key here is fillable, because open() hands the lot
+            // straight to FinalPay::create.
+            'thirteenth_month_already_paid' => $alreadyPaid,
             'months_served' => $served,
             'cash_advance_balance' => $cash,
             'commission_advance_balance' => $commission,
@@ -401,6 +427,7 @@ class FinalPayService
         $finalPay->update([
             'basic_earned' => $figures['basic_earned'],
             'thirteenth_month' => $figures['thirteenth_month'],
+            'thirteenth_month_already_paid' => $figures['thirteenth_month_already_paid'],
             'months_served' => $figures['months_served'],
             'unpaid_from' => $figures['unpaid_from'],
             'unpaid_days' => $figures['unpaid_days'],

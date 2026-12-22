@@ -152,12 +152,18 @@ new #[Layout('layouts.app')] class extends Component
             'fullYear' => $service->defaultPaidUpTo($this->year),
             'existingRun' => $existingRun,
             'topUpRun' => $topUpRun,
-            // Only worth asking once a run exists to be short of. Its own
-            // figures are left out, or a rebuilt adjustment would read as
-            // nothing owed.
-            'owed' => $existingRun === null
-                ? collect()
-                : $service->topUpPreview($this->year, $topUpRun),
+            /*
+             * Only once the December run is locked.
+             *
+             * While it is still a draft the answer to a short figure is to
+             * rebuild it, not to open a second run beside it — offering the
+             * adjustment then invites two runs where one would do. Its own
+             * figures are left out of what counts as paid, or a rebuilt
+             * adjustment would read as nothing owed.
+             */
+            'owed' => $existingRun?->isLocked()
+                ? $service->topUpPreview($this->year, $topUpRun)
+                : collect(),
             'years' => range((int) now()->year, (int) now()->year - 3),
         ];
     }

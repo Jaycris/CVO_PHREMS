@@ -172,16 +172,22 @@ new #[Layout('layouts.app')] class extends Component
                 <h2 class="text-[15px] font-bold text-[#0f172a] dark:text-white">Owed to them</h2>
             </div>
             <div class="divide-y divide-neutral-100 dark:divide-neutral-800">
+                {{--
+                    The last element says whether the line stays when it is
+                    zero. Both of these have something to explain at zero —
+                    the last days worked, and a 13th month either already
+                    paid or withheld for short service — and dropping the row
+                    takes the explanation with it.
+                --}}
                 @foreach ([
-                    ['Pay for last days worked', $final->unpaid_salary, $final->unpaid_from ? $final->unpaid_from->format('M j') . ' to ' . $final->separation_date->format('M j, Y') : null],
-                    ['Night differential', $final->unpaid_night_differential, null],
-                    ['Overtime', $final->unpaid_overtime, null],
-                    {{-- A zero here reads as an oversight unless it says why. --}}
+                    ['Pay for last days worked', $final->unpaid_salary, $final->unpaid_from ? $final->unpaid_from->format('M j') . ' to ' . $final->separation_date->format('M j, Y') : null, true],
+                    ['Night differential', $final->unpaid_night_differential, null, false],
+                    ['Overtime', $final->unpaid_overtime, null, false],
                     ['13th month pay for ' . $final->for_year, $final->thirteenth_month,
                         $final->thirteenthMonthShortfallReason()
-                            ?? '₱' . number_format((float) $final->basic_earned, 2) . ' ÷ 12'],
-                ] as [$label, $amount, $note])
-                    @continue((float) $amount <= 0 && $label !== 'Pay for last days worked')
+                            ?? '₱' . number_format((float) $final->basic_earned, 2) . ' ÷ 12', true],
+                ] as [$label, $amount, $note, $keepAtZero])
+                    @continue((float) $amount <= 0 && ! $keepAtZero)
                     <div class="flex items-start justify-between gap-3 px-5 py-3">
                         <div>
                             <p class="text-sm font-medium text-[#65758c] dark:text-neutral-300">{{ $label }}</p>
