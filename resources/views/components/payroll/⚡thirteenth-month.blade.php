@@ -13,19 +13,49 @@ new #[Layout('layouts.app')] class extends Component
     public ?string $statusMessage = null;
     public ?string $errorMessage = null;
 
+    /**
+     * The last pay date counted.
+     *
+     * The thirteenth month is due on 24 December but the second December
+     * cutoff only pays on the 30th, so the year's last payroll cannot be
+     * settled before the money is owed. Pulling this back to 30 November
+     * works the run out on what is actually settled; the December portion
+     * is then still owed and paid separately.
+     */
+    public string $paidUpTo = '';
+
     /** @var array<int, string> employee id => what the old payroll paid */
     public array $opening = [];
 
-    public function mount(): void
+    public function mount(ThirteenthMonthService $service): void
     {
         $this->year = (int) now()->year;
+        $this->paidUpTo = $service->defaultPaidUpTo($this->year);
         $this->loadOpening();
     }
 
-    public function updatedYear(): void
+    public function updatedYear(ThirteenthMonthService $service): void
     {
+        $this->paidUpTo = $service->defaultPaidUpTo($this->year);
         $this->loadOpening();
         $this->statusMessage = null;
+    }
+
+    /**
+     * Kept inside the year on purpose. A date in another year would quietly
+     * widen or empty the count rather than narrow it, and the year selector
+     * above is what is meant to move between years.
+     */
+    protected function cutoff(): string
+    {
+        $first = "{$this->year}-01-01";
+        $last = "{$this->year}-12-31";
+
+        if ($this->paidUpTo === '' || $this->paidUpTo < $first || $this->paidUpTo > $last) {
+            return $last;
+        }
+
+        return $this->paidUpTo;
     }
 
     protected function loadOpening(): void
@@ -74,7 +104,7 @@ new #[Layout('layouts.app')] class extends Component
         $this->errorMessage = null;
 
         try {
-            $run = $service->generate($this->year, Auth::user());
+            $run = $service->generate($this->year, Auth::user(), $this->cutoff());
             $this->redirectRoute('payroll.show', $run, navigate: true);
         } catch (\Throwable $e) {
             $this->errorMessage = $e->getMessage();
@@ -84,7 +114,8 @@ new #[Layout('layouts.app')] class extends Component
     public function with(ThirteenthMonthService $service): array
     {
         return [
-            'rows' => $service->preview($this->year),
+            'rows' => $service->preview($this->year, $this->cutoff()),
+            'fullYear' => $service->defaultPaidUpTo($this->year),
             'existingRun' => PayrollRun::where('run_type', 'thirteenth_month')
                 ->whereYear('period_start', $this->year)
                 ->first(),
@@ -102,15 +133,35 @@ new #[Layout('layouts.app')] class extends Component
                 One twelfth of the basic pay each employee actually earned. Absences reduce it; overtime and allowances do not count.
             </p>
         </div>
-        <div class="w-40">
-            <x-label>Year</x-label>
-            <x-select wire:model.live="year">
-                @foreach ($years as $y)
-                    <option value="{{ $y }}">{{ $y }}</option>
-                @endforeach
-            </x-select>
+        <div class="flex items-end gap-3">
+            <div class="w-40">
+                <x-label>Year</x-label>
+                <x-select wire:model.live="year">
+                    @foreach ($years as $y)
+                        <option value="{{ $y }}">{{ $y }}</option>
+                    @endforeach
+                </x-select>
+            </div>
+            <div class="w-48">
+                <x-label>Count payslips paid up to</x-label>
+                <x-input wire:model.live="paidUpTo" type="date"
+                         min="{{ $year }}-01-01" max="{{ $fullYear }}" />
+            </div>
         </div>
     </div>
+
+    @if ($rows->isNotEmpty() && $paidUpTo !== $fullYear)
+        <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm dark:border-amber-400/20 dark:bg-amber-500/10">
+            <p class="font-semibold text-amber-900 dark:text-amber-200">
+                Part of the year is being left out.
+            </p>
+            <p class="mt-1 font-medium text-amber-800 dark:text-amber-300">
+                Only payroll paid on or before {{ \Illuminate\Support\Carbon::parse($paidUpTo)->format('F j, Y') }}
+                is counted below. Basic pay from any payroll paid after that date is still owed and is not in these
+                figures — you will have to settle it separately.
+            </p>
+        </div>
+    @endif
 
     @if ($statusMessage)
         <div class="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">{{ $statusMessage }}</div>
@@ -133,7 +184,8 @@ new #[Layout('layouts.app')] class extends Component
         <div class="border-b border-neutral-200 px-5 py-4 dark:border-neutral-800">
             <h2 class="text-[15px] font-bold text-[#0f172a] dark:text-white">What each employee is owed for {{ $year }}</h2>
             <p class="mt-1 text-sm font-medium text-[#778599]">
-                <strong class="font-semibold">From this system</strong> is the basic pay on finalized payslips.
+                <strong class="font-semibold">From this system</strong> is the basic pay on finalized payslips
+                paid on or before {{ \Illuminate\Support\Carbon::parse($paidUpTo)->format('M j, Y') }}.
                 <strong class="font-semibold">From your old payroll</strong> is what you paid before this system started —
                 type it in, or the first 13th month will be short by those months.
             </p>

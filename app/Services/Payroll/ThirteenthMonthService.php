@@ -26,13 +26,31 @@ use Illuminate\Support\Facades\DB;
 class ThirteenthMonthService
 {
     /**
+     * The last pay date a thirteenth month counts, when nothing narrower is
+     * asked for: the whole year.
+     */
+    public function defaultPaidUpTo(int $year): string
+    {
+        return "{$year}-12-31";
+    }
+
+    /**
      * Basic pay this system recorded for an employee in a year, plus whatever
      * HR entered for the months that predate it.
      *
+     * $paidUpTo stops the count at a pay date. The thirteenth month is legally
+     * due on 24 December, but the second December cutoff only pays on the 30th,
+     * so the year's last payroll cannot be settled before the money is owed.
+     * Stopping at the end of November lets the run be worked out and paid on
+     * time; the December portion is then owed separately. Left null it counts
+     * the full year, which is what every past year should use.
+     *
      * @return array{system: float, opening: float, total: float}
      */
-    public function basicEarnedFor(Employee $employee, int $year): array
+    public function basicEarnedFor(Employee $employee, int $year, ?string $paidUpTo = null): array
     {
+        $cutoff = $paidUpTo ?: $this->defaultPaidUpTo($year);
+
         $system = (float) Payslip::where('employee_id', $employee->id)
             ->whereHas('payrollRun', fn ($q) => $q
                 ->where('run_type', 'regular')
@@ -40,7 +58,8 @@ class ThirteenthMonthService
                 // a thirteenth month off figures that then move is worse than
                 // waiting for the run to be locked.
                 ->whereIn('status', ['finalized', 'paid'])
-                ->whereYear('pay_date', $year))
+                ->whereYear('pay_date', $year)
+                ->whereDate('pay_date', '<=', $cutoff))
             ->sum('basic_earned');
 
         $opening = (float) ThirteenthMonthOpeningBalance::where('employee_id', $employee->id)
@@ -54,9 +73,9 @@ class ThirteenthMonthService
         ];
     }
 
-    public function amountFor(Employee $employee, int $year): float
+    public function amountFor(Employee $employee, int $year, ?string $paidUpTo = null): float
     {
-        return round($this->basicEarnedFor($employee, $year)['total'] / 12, 2);
+        return round($this->basicEarnedFor($employee, $year, $paidUpTo)['total'] / 12, 2);
     }
 
     /**
@@ -64,7 +83,7 @@ class ThirteenthMonthService
      *
      * @return Collection<int, array<string, mixed>>
      */
-    public function preview(int $year): Collection
+    public function preview(int $year, ?string $paidUpTo = null): Collection
     {
         /*
          * Anybody settled on leaving is left out: their thirteenth month was
@@ -96,8 +115,8 @@ class ThirteenthMonthService
                 ->orWhereDate('separation_date', '>', "{$year}-12-31"))
             ->orderBy('employee_id')
             ->get()
-            ->map(function (Employee $employee) use ($year) {
-                $earned = $this->basicEarnedFor($employee, $year);
+            ->map(function (Employee $employee) use ($year, $paidUpTo) {
+                $earned = $this->basicEarnedFor($employee, $year, $paidUpTo);
 
                 return [
                     'employee' => $employee,
@@ -114,19 +133,52 @@ class ThirteenthMonthService
     }
 
     /**
+     * The one earnings line a thirteenth month payslip has.
+     *
+     * Without it the Earnings panel is empty while Gross pay shows a figure,
+     * so the slip tells an employee a number and nothing about where it came
+     * from. The detail carries the working: the base, and — when the run was
+     * stopped short of the year's end — how far it counted, so somebody
+     * reading the slip in March can see why it is not twelve months.
+     *
+     * @param  array<string, mixed>  $row
+     */
+    protected function writeLine(Payslip $payslip, array $row, int $year, string $cutoff): void
+    {
+        $payslip->lines()->delete();
+
+        $detail = 'One twelfth of ₱' . number_format((float) $row['total'], 2) . ' basic pay earned in ' . $year;
+
+        if ($cutoff !== $this->defaultPaidUpTo($year)) {
+            $detail .= ', counting payroll paid up to '
+                . \Illuminate\Support\Carbon::parse($cutoff)->format('M j, Y');
+        }
+
+        $payslip->lines()->create([
+            'section' => 'earning',
+            'label' => '13th month pay',
+            'detail' => $detail,
+            'amount' => round((float) $row['amount'], 2),
+            'sort_order' => 0,
+        ]);
+    }
+
+    /**
      * Creates the thirteenth month run and its payslips.
      *
      * A run of its own rather than a line on a regular payslip: it is paid on
      * its own schedule, reported separately, and taxed differently above the
      * exempt threshold. Folding it into a cutoff would make all three harder.
      */
-    public function generate(int $year, ?User $actor = null): PayrollRun
+    public function generate(int $year, ?User $actor = null, ?string $paidUpTo = null): PayrollRun
     {
-        $rows = $this->preview($year);
+        $cutoff = $paidUpTo ?: $this->defaultPaidUpTo($year);
+
+        $rows = $this->preview($year, $cutoff);
 
         abort_if($rows->isEmpty(), 422, 'No employee has any basic pay recorded for ' . $year . '.');
 
-        return DB::transaction(function () use ($year, $rows, $actor) {
+        return DB::transaction(function () use ($year, $rows, $actor, $cutoff) {
             /*
              * Looked up by date rather than with firstOrCreate.
              *
@@ -164,7 +216,7 @@ class ThirteenthMonthService
             foreach ($rows as $row) {
                 $employee = $row['employee'];
 
-                Payslip::updateOrCreate(
+                $payslip = Payslip::updateOrCreate(
                     ['payroll_run_id' => $run->id, 'employee_id' => $employee->id],
                     [
                         'basic_salary' => (float) $employee->basic_salary,
@@ -183,9 +235,16 @@ class ThirteenthMonthService
                             'department' => $employee->department?->name,
                             'position' => $employee->position?->title,
                             'basic_earned_for_year' => $row['total'],
+                            // Which payslips the figure was drawn from. Without
+                            // it a run worked out before the year's last payroll
+                            // is indistinguishable from a full-year one, and
+                            // nobody can later tell what is still owed.
+                            'counted_pay_dates_up_to' => $cutoff,
                         ],
                     ]
                 );
+
+                $this->writeLine($payslip, $row, $year, $cutoff);
 
                 $total += $row['amount'];
             }
@@ -207,7 +266,10 @@ class ThirteenthMonthService
                 'total_net' => round($total, 2),
             ]);
 
-            $run->log('computed', $rows->count() . ' employee(s), ₱' . number_format($total, 2));
+            $run->log('computed', $rows->count() . ' employee(s), ₱' . number_format($total, 2)
+                . ($cutoff === $this->defaultPaidUpTo($year)
+                    ? ''
+                    : ' — counting pay dates up to ' . \Illuminate\Support\Carbon::parse($cutoff)->format('M j, Y') . ' only'));
 
             return $run->fresh();
         });
