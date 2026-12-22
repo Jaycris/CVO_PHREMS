@@ -111,59 +111,20 @@ new #[Layout('layouts.app')] class extends Component
         }
     }
 
-    /**
-     * Settles whatever the December run could not wait for.
-     *
-     * Its own run, because the December one is paid and locked by the time
-     * this is needed, and because a second payment deserves a second slip.
-     */
-    public function generateTopUp(ThirteenthMonthService $service): void
-    {
-        $this->statusMessage = null;
-        $this->errorMessage = null;
-
-        try {
-            $run = $service->generateTopUp($this->year, Auth::user());
-            $this->redirectRoute('payroll.show', $run, navigate: true);
-        } catch (\Throwable $e) {
-            $this->errorMessage = $e->getMessage();
-        }
-    }
-
     public function with(ThirteenthMonthService $service): array
     {
-        /*
-         * Matched on the exact period, not merely the year. The adjustment is
-         * a thirteenth month run of the same year, so a looser lookup would
-         * pick up whichever happened to come first.
-         */
-        $existingRun = PayrollRun::where('run_type', 'thirteenth_month')
-            ->whereDate('period_start', "{$this->year}-01-01")
-            ->whereDate('period_end', "{$this->year}-12-31")
-            ->first();
-
-        $topUpRun = PayrollRun::where('run_type', 'thirteenth_month')
-            ->whereDate('period_start', "{$this->year}-12-01")
-            ->whereDate('period_end', "{$this->year}-12-31")
-            ->first();
-
         return [
             'rows' => $service->preview($this->year, $this->cutoff()),
             'fullYear' => $service->defaultPaidUpTo($this->year),
-            'existingRun' => $existingRun,
-            'topUpRun' => $topUpRun,
             /*
-             * Only once the December run is locked.
-             *
-             * While it is still a draft the answer to a short figure is to
-             * rebuild it, not to open a second run beside it — offering the
-             * adjustment then invites two runs where one would do. Its own
-             * figures are left out of what counts as paid, or a rebuilt
-             * adjustment would read as nothing owed.
+             * Matched on the exact period rather than merely the year, so a
+             * thirteenth month run of some other span could never be picked
+             * up as this year's.
              */
-            'owed' => $existingRun?->isLocked()
-                ? $service->topUpPreview($this->year, $topUpRun)
-                : collect(),
+            'existingRun' => PayrollRun::where('run_type', 'thirteenth_month')
+                ->whereDate('period_start', "{$this->year}-01-01")
+                ->whereDate('period_end', "{$this->year}-12-31")
+                ->first(),
             'years' => range((int) now()->year, (int) now()->year - 3),
         ];
     }
@@ -223,71 +184,6 @@ new #[Layout('layouts.app')] class extends Component
             </p>
             <x-button as="a" href="{{ route('payroll.show', $existingRun) }}" wire:navigate variant="secondary">Open it</x-button>
         </div>
-    @endif
-
-    @if ($owed->isNotEmpty())
-        <x-card :padding="false">
-            <div class="border-b border-neutral-200 px-5 py-4 dark:border-neutral-800">
-                <h2 class="text-[15px] font-bold text-[#0f172a] dark:text-white">Still owed for {{ $year }}</h2>
-                <p class="mt-1 text-sm font-medium text-[#778599]">
-                    The {{ $year }} run was worked out before the year's last payroll could be settled, so part of the
-                    year went unpaid. This is the difference between what each person has earned over the whole year
-                    and what they have already been given.
-                    @if ($topUpRun)
-                        An adjustment run already exists — {{ $topUpRun->statusLabel() }}.
-                    @endif
-                </p>
-            </div>
-
-            <div class="overflow-x-auto">
-                <table class="min-w-full divide-y divide-neutral-200 text-sm dark:divide-neutral-800">
-                    <thead class="bg-[#f8fafc] dark:bg-neutral-800/50">
-                        <tr>
-                            <th class="px-4 py-4 text-left text-xs font-medium uppercase tracking-wide text-[#778599]">Employee</th>
-                            <th class="px-4 py-4 text-right text-xs font-medium uppercase tracking-wide text-[#778599]">Owed for the year</th>
-                            <th class="px-4 py-4 text-right text-xs font-medium uppercase tracking-wide text-[#778599]">Already paid</th>
-                            <th class="px-4 py-4 text-right text-xs font-medium uppercase tracking-wide text-[#778599]">Still owed</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-neutral-100 dark:divide-neutral-800">
-                        @foreach ($owed as $row)
-                            <tr wire:key="owed-{{ $row['employee']->id }}">
-                                <td class="px-4 py-3 font-medium text-[#65758c] dark:text-white">
-                                    {{ $row['employee']->fullName() ?: $row['employee']->employee_id }}
-                                    <span class="block text-xs font-medium text-[#778599]">{{ $row['employee']->employee_id }}</span>
-                                </td>
-                                <td class="px-4 py-3 text-right font-medium text-[#778599] tabular-nums">₱{{ number_format($row['entitlement'], 2) }}</td>
-                                <td class="px-4 py-3 text-right font-medium text-[#778599] tabular-nums">₱{{ number_format($row['paid'], 2) }}</td>
-                                <td class="px-4 py-3 text-right font-bold text-[#0f172a] dark:text-white tabular-nums">₱{{ number_format($row['amount'], 2) }}</td>
-                            </tr>
-                        @endforeach
-                    </tbody>
-                    <tfoot class="bg-[#f8fafc] dark:bg-neutral-800/50">
-                        <tr>
-                            <td colspan="3" class="px-4 py-3 text-right font-bold text-[#0f172a] dark:text-white">Total still owed</td>
-                            <td class="px-4 py-3 text-right font-bold text-brand-700 dark:text-brand-400 tabular-nums">
-                                ₱{{ number_format($owed->sum('amount'), 2) }}
-                            </td>
-                        </tr>
-                    </tfoot>
-                </table>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2 border-t border-neutral-200 bg-[#f8fafc] px-5 py-4 dark:border-neutral-800 dark:bg-neutral-800/50">
-                <x-button wire:click="generateTopUp"
-                          wire:confirm="Create a {{ $year }} 13th month adjustment for {{ $owed->count() }} employee(s), ₱{{ number_format($owed->sum('amount'), 2) }}?">
-                    <span wire:loading.remove wire:target="generateTopUp">{{ $topUpRun ? 'Rebuild' : 'Create' }} the Adjustment Run</span>
-                    <span wire:loading wire:target="generateTopUp">Working…</span>
-                </x-button>
-                @if ($topUpRun)
-                    <x-button as="a" href="{{ route('payroll.show', $topUpRun) }}" wire:navigate variant="secondary">Open it</x-button>
-                @endif
-                <p class="w-full text-xs font-medium text-[#778599]">
-                    A separate run, paid and sent like any other. Finalize the December payroll first, or the
-                    adjustment will be short by whatever is still in draft.
-                </p>
-            </div>
-        </x-card>
     @endif
 
     <x-card :padding="false">

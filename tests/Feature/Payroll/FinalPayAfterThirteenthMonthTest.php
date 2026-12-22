@@ -269,39 +269,4 @@ class FinalPayAfterThirteenthMonthTest extends TestCase
         $this->assertSame(10000.0, $figures['thirteenth_month']);
     }
 
-    #[Test]
-    public function the_adjustment_run_counts_as_having_paid_them_too(): void
-    {
-        $this->paidRun('2026-11-30', 120000);
-        $this->thirteenth->generate(2026, null, '2026-11-30')->update(['status' => 'paid']);
-        $this->paidRun('2026-12-15', 12000);
-
-        // Settled by the adjustment while still employed, and only then do
-        // they leave — the adjustment excludes leavers, so the order matters.
-        $this->thirteenth->generateTopUp(2026)->update(['status' => 'paid']);
-
-        $this->employee->update(['separation_date' => '2026-12-10']);
-
-        $figures = $this->finalPay->preview($this->employee->fresh());
-
-        $this->assertSame(11000.0, $figures['thirteenth_month_already_paid']);
-        $this->assertSame(0.0, $figures['thirteenth_month']);
-    }
-
-    #[Test]
-    public function the_settled_leaver_drops_out_of_the_adjustment(): void
-    {
-        $this->paidInDecemberThenLeft();
-        $this->paidRun('2026-12-15', 12000);
-
-        $this->finalPay->record($this->employee);
-
-        // Their balance belongs in their settlement, not in a run for
-        // people who are still here. Paying both would pay it twice.
-        $this->assertTrue(
-            $this->thirteenth->topUpPreview(2026)
-                ->where('employee.id', $this->employee->id)
-                ->isEmpty(),
-        );
-    }
 }

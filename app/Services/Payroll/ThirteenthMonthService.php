@@ -301,130 +301,21 @@ class ThirteenthMonthService
     }
 
     /**
-     * Every thirteenth month run for a year, newest first.
-     *
-     * @return Collection<int, PayrollRun>
-     */
-    public function runsFor(int $year): Collection
-    {
-        return PayrollRun::where('run_type', 'thirteenth_month')
-            ->whereYear('period_start', $year)
-            ->where('status', '!=', 'cancelled')
-            ->orderByDesc('id')
-            ->get();
-    }
-
-    /**
      * What an employee has already been handed for a year's thirteenth month.
      *
-     * A cancelled run paid nobody, so it does not count. $excluding leaves a
-     * run out of the sum — the adjustment run rebuilding itself must not
-     * subtract its own previous working and shrink to nothing.
+     * Read by Final Pay, so that somebody who leaves after the December run
+     * has already paid them is not paid for the same year a second time on
+     * their way out. A cancelled run paid nobody, so it does not count.
      */
-    public function alreadyPaidFor(Employee $employee, int $year, ?PayrollRun $excluding = null): float
+    public function alreadyPaidFor(Employee $employee, int $year): float
     {
         $paid = Payslip::where('employee_id', $employee->id)
             ->whereHas('payrollRun', fn ($q) => $q
                 ->where('run_type', 'thirteenth_month')
                 ->whereYear('period_start', $year)
-                ->where('status', '!=', 'cancelled')
-                ->when($excluding, fn ($q) => $q->whereKeyNot($excluding->id)))
+                ->where('status', '!=', 'cancelled'))
             ->sum('thirteenth_month_pay');
 
         return round((float) $paid, 2);
-    }
-
-    /**
-     * What is still owed on a year's thirteenth month.
-     *
-     * The December run has to be paid by the 24th, but the last payroll of
-     * the year only pays on the 30th, so the run is settled on an incomplete
-     * base and the rest falls due afterwards.
-     *
-     * Worked out as the full year's entitlement less whatever has already
-     * been handed over, rather than by counting December on its own. That way
-     * a corrected opening balance, an employee missed by the first run, or a
-     * December payroll finalized late all come out right, and nobody can be
-     * paid the same month twice.
-     *
-     * @return Collection<int, array<string, mixed>>
-     */
-    public function topUpPreview(int $year, ?PayrollRun $excluding = null): Collection
-    {
-        return $this->preview($year)
-            ->map(function (array $row) use ($year, $excluding) {
-                $paid = $this->alreadyPaidFor($row['employee'], $year, $excluding);
-
-                // array_merge, not the + operator: + keeps the left-hand
-                // value for a key that already exists, so 'amount' would
-                // stay the full entitlement and everyone would be paid twice.
-                return array_merge($row, [
-                    'paid' => $paid,
-                    'entitlement' => $row['amount'],
-                    'amount' => round($row['amount'] - $paid, 2),
-                ]);
-            })
-            // Somebody already paid in full is owed nothing, and a run must
-            // never carry a negative line — that would claw money back
-            // through a payslip, which is not what this is for.
-            ->filter(fn (array $row) => $row['amount'] > 0)
-            ->values();
-    }
-
-    /**
-     * Creates the run that settles the rest of a year's thirteenth month.
-     *
-     * A run of its own rather than a rebuild of the December one, because
-     * that run is paid and locked — and because the employee is receiving a
-     * second payment and should get a second slip saying so.
-     *
-     * Its period is December alone, which both keeps it clear of the unique
-     * key on run type and period and says plainly what it is for: the part of
-     * the year the December run could not wait for.
-     */
-    public function generateTopUp(int $year, ?User $actor = null): PayrollRun
-    {
-        return DB::transaction(function () use ($year, $actor) {
-            $run = PayrollRun::where('run_type', 'thirteenth_month')
-                ->whereDate('period_start', "{$year}-12-01")
-                ->whereDate('period_end', "{$year}-12-31")
-                ->first();
-
-            // Its own figures are left out of what counts as already paid, or
-            // a rebuild would subtract them and settle on zero.
-            $rows = $this->topUpPreview($year, $run);
-
-            abort_if($rows->isEmpty(), 422, 'Nothing further is owed on the ' . $year . ' thirteenth month.');
-
-            $opened = $run === null;
-
-            $run ??= PayrollRun::create([
-                'run_type' => 'thirteenth_month',
-                'period_start' => "{$year}-12-01",
-                'period_end' => "{$year}-12-31",
-                'cutoff' => null,
-                'pay_date' => now()->toDateString(),
-                'status' => 'draft',
-            ]);
-
-            abort_unless($run->isMutable(), 403, 'The ' . $year . ' thirteenth month adjustment is already locked.');
-
-            if ($opened) {
-                $run->log('opened', 'Thirteenth month adjustment for ' . $year);
-            }
-
-            $total = $this->fillRun(
-                $run,
-                $rows,
-                '13th month pay ' . $year . ' — adjustment',
-                ['counted_pay_dates_up_to' => $this->defaultPaidUpTo($year)],
-                $actor,
-            );
-
-            $run->log('computed', $rows->count() . ' employee(s), ₱' . number_format($total, 2)
-                . ' — the rest of the ' . $year . ' thirteenth month');
-
-            return $run->fresh();
-        });
     }
 }
