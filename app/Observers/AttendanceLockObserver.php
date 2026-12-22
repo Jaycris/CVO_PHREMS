@@ -76,9 +76,11 @@ class AttendanceLockObserver
     {
         $key = Carbon::parse($date)->toDateString();
 
-        return static::$cache[$key] ??= PayrollRun::whereIn('status', ['finalized', 'paid'])
-            ->whereDate('period_start', '<=', $key)
-            ->whereDate('period_end', '>=', $key)
+        // settledOver rather than a query of its own. The two had drifted: this
+        // one counted every run type, so finalizing a thirteenth month — whose
+        // period is a whole year — locked the year's attendance for everybody.
+        return static::$cache[$key] ??= PayrollRun::query()
+            ->settledOver($key, $key)
             ->first();
     }
 

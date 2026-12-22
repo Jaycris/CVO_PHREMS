@@ -64,15 +64,35 @@ class PayrollRun extends Model
     }
 
     /**
+     * Run types whose payslips are computed from attendance, and which
+     * therefore lock the attendance underneath them once they are settled.
+     *
+     * A thirteenth month run is deliberately not one of them. Its period is the
+     * whole calendar year and its figures come from the basic pay already on
+     * finalized payslips, never from attendance rows — so a corrected punch
+     * cannot put it out of step with its own workings.
+     *
+     * Leaving it in was a live outage. Finalizing the 2026 thirteenth month on
+     * 22 December settled a run reading Jan 1 – Dec 31, and from that moment
+     * every punch in the year was refused: nobody in the company could clock
+     * in, clock out or take a break, and HR could not correct a single day.
+     */
+    public const LOCKS_ATTENDANCE = ['regular'];
+
+    /**
      * Runs whose period covers a date and whose figures are already locked.
      *
      * Only finalized and paid runs count. A day sitting inside a draft or a
      * run still being computed is not settled — telling an employee otherwise
      * and then changing the number is worse than saying nothing.
+     *
+     * Scoped to the run types above, because every caller asks this in order
+     * to decide whether attendance may still be touched.
      */
     public function scopeSettledOver(Builder $query, Carbon|string $from, Carbon|string $to): Builder
     {
-        return $query->whereIn('status', ['finalized', 'paid'])
+        return $query->whereIn('run_type', self::LOCKS_ATTENDANCE)
+            ->whereIn('status', ['finalized', 'paid'])
             ->whereDate('period_start', '<=', Carbon::parse($to)->toDateString())
             ->whereDate('period_end', '>=', Carbon::parse($from)->toDateString());
     }
