@@ -7,6 +7,7 @@ use App\Models\PayrollRun;
 use App\Models\Payslip;
 use App\Models\ThirteenthMonthOpeningBalance;
 use App\Models\User;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -146,17 +147,88 @@ class ThirteenthMonthService
      *
      * @param  array<string, mixed>  $row
      */
-    protected function writeLine(Payslip $payslip, array $row, int $year): void
+    protected function writeLine(Payslip $payslip, array $row, string $label): void
     {
         $payslip->lines()->delete();
 
         $payslip->lines()->create([
             'section' => 'earning',
-            'label' => '13th month pay ' . $year,
+            'label' => $label,
             'detail' => null,
             'amount' => round((float) $row['amount'], 2),
             'sort_order' => 0,
         ]);
+    }
+
+    /**
+     * Writes a run's payslips, lines and totals from prepared rows.
+     *
+     * Shared by the December run and the adjustment that follows it, so the
+     * two cannot drift apart in how they record a payment.
+     *
+     * @param  Collection<int, array<string, mixed>>  $rows
+     * @param  array<string, mixed>  $snapshotExtra
+     */
+    protected function fillRun(
+        PayrollRun $run,
+        Collection $rows,
+        string $lineLabel,
+        array $snapshotExtra = [],
+        ?User $actor = null,
+    ): float {
+        $total = 0.0;
+
+        foreach ($rows as $row) {
+            $employee = $row['employee'];
+
+            $payslip = Payslip::updateOrCreate(
+                ['payroll_run_id' => $run->id, 'employee_id' => $employee->id],
+                [
+                    'basic_salary' => (float) $employee->basic_salary,
+                    // The thirteenth month is not itself basic pay, so
+                    // basic_earned stays zero — otherwise next year's
+                    // calculation would fold this payment into its own base.
+                    'basic_earned' => 0,
+                    'basic_pay' => 0,
+                    'thirteenth_month_pay' => $row['amount'],
+                    'gross_pay' => $row['amount'],
+                    'total_deductions' => 0,
+                    'net_pay' => $row['amount'],
+                    'employee_snapshot' => array_merge([
+                        'name' => $employee->fullName() ?: $employee->employee_id,
+                        'employee_id' => $employee->employee_id,
+                        'department' => $employee->department?->name,
+                        'position' => $employee->position?->title,
+                        'basic_earned_for_year' => $row['total'],
+                    ], $snapshotExtra),
+                ]
+            );
+
+            $this->writeLine($payslip, $row, $lineLabel);
+
+            $total += $row['amount'];
+        }
+
+        // Payslips no longer owed anything — an employee removed from
+        // payroll since the last generate — must not linger.
+        $run->payslips()
+            ->whereNotIn('employee_id', $rows->pluck('employee.id'))
+            ->get()
+            ->each(fn (Payslip $p) => $p->delete());
+
+        $total = round($total, 2);
+
+        $run->update([
+            'status' => 'computed',
+            'computed_at' => now(),
+            'computed_by_user_id' => $actor?->id,
+            'employee_count' => $rows->count(),
+            'total_gross' => $total,
+            'total_deductions' => 0,
+            'total_net' => $total,
+        ]);
+
+        return $total;
     }
 
     /**
@@ -207,65 +279,150 @@ class ThirteenthMonthService
                 $run->log('opened', 'Thirteenth month for ' . $year);
             }
 
-            $total = 0.0;
-
-            foreach ($rows as $row) {
-                $employee = $row['employee'];
-
-                $payslip = Payslip::updateOrCreate(
-                    ['payroll_run_id' => $run->id, 'employee_id' => $employee->id],
-                    [
-                        'basic_salary' => (float) $employee->basic_salary,
-                        // The thirteenth month is not itself basic pay, so
-                        // basic_earned stays zero — otherwise next year's
-                        // calculation would fold this payment into its own base.
-                        'basic_earned' => 0,
-                        'basic_pay' => 0,
-                        'thirteenth_month_pay' => $row['amount'],
-                        'gross_pay' => $row['amount'],
-                        'total_deductions' => 0,
-                        'net_pay' => $row['amount'],
-                        'employee_snapshot' => [
-                            'name' => $employee->fullName() ?: $employee->employee_id,
-                            'employee_id' => $employee->employee_id,
-                            'department' => $employee->department?->name,
-                            'position' => $employee->position?->title,
-                            'basic_earned_for_year' => $row['total'],
-                            // Which payslips the figure was drawn from. Without
-                            // it a run worked out before the year's last payroll
-                            // is indistinguishable from a full-year one, and
-                            // nobody can later tell what is still owed.
-                            'counted_pay_dates_up_to' => $cutoff,
-                        ],
-                    ]
-                );
-
-                $this->writeLine($payslip, $row, $year);
-
-                $total += $row['amount'];
-            }
-
-            // Payslips no longer owed anything — an employee removed from
-            // payroll since the last generate — must not linger.
-            $run->payslips()
-                ->whereNotIn('employee_id', $rows->pluck('employee.id'))
-                ->get()
-                ->each(fn (Payslip $p) => $p->delete());
-
-            $run->update([
-                'status' => 'computed',
-                'computed_at' => now(),
-                'computed_by_user_id' => $actor?->id,
-                'employee_count' => $rows->count(),
-                'total_gross' => round($total, 2),
-                'total_deductions' => 0,
-                'total_net' => round($total, 2),
-            ]);
+            $total = $this->fillRun(
+                $run,
+                $rows,
+                '13th month pay ' . $year,
+                // Which payslips the figure was drawn from. Without it a run
+                // worked out before the year's last payroll is
+                // indistinguishable from a full-year one, and nobody can
+                // later tell what is still owed.
+                ['counted_pay_dates_up_to' => $cutoff],
+                $actor,
+            );
 
             $run->log('computed', $rows->count() . ' employee(s), ₱' . number_format($total, 2)
                 . ($cutoff === $this->defaultPaidUpTo($year)
                     ? ''
-                    : ' — counting pay dates up to ' . \Illuminate\Support\Carbon::parse($cutoff)->format('M j, Y') . ' only'));
+                    : ' — counting pay dates up to ' . Carbon::parse($cutoff)->format('M j, Y') . ' only'));
+
+            return $run->fresh();
+        });
+    }
+
+    /**
+     * Every thirteenth month run for a year, newest first.
+     *
+     * @return Collection<int, PayrollRun>
+     */
+    public function runsFor(int $year): Collection
+    {
+        return PayrollRun::where('run_type', 'thirteenth_month')
+            ->whereYear('period_start', $year)
+            ->where('status', '!=', 'cancelled')
+            ->orderByDesc('id')
+            ->get();
+    }
+
+    /**
+     * What an employee has already been handed for a year's thirteenth month.
+     *
+     * A cancelled run paid nobody, so it does not count. $excluding leaves a
+     * run out of the sum — the adjustment run rebuilding itself must not
+     * subtract its own previous working and shrink to nothing.
+     */
+    public function alreadyPaidFor(Employee $employee, int $year, ?PayrollRun $excluding = null): float
+    {
+        $paid = Payslip::where('employee_id', $employee->id)
+            ->whereHas('payrollRun', fn ($q) => $q
+                ->where('run_type', 'thirteenth_month')
+                ->whereYear('period_start', $year)
+                ->where('status', '!=', 'cancelled')
+                ->when($excluding, fn ($q) => $q->whereKeyNot($excluding->id)))
+            ->sum('thirteenth_month_pay');
+
+        return round((float) $paid, 2);
+    }
+
+    /**
+     * What is still owed on a year's thirteenth month.
+     *
+     * The December run has to be paid by the 24th, but the last payroll of
+     * the year only pays on the 30th, so the run is settled on an incomplete
+     * base and the rest falls due afterwards.
+     *
+     * Worked out as the full year's entitlement less whatever has already
+     * been handed over, rather than by counting December on its own. That way
+     * a corrected opening balance, an employee missed by the first run, or a
+     * December payroll finalized late all come out right, and nobody can be
+     * paid the same month twice.
+     *
+     * @return Collection<int, array<string, mixed>>
+     */
+    public function topUpPreview(int $year, ?PayrollRun $excluding = null): Collection
+    {
+        return $this->preview($year)
+            ->map(function (array $row) use ($year, $excluding) {
+                $paid = $this->alreadyPaidFor($row['employee'], $year, $excluding);
+
+                // array_merge, not the + operator: + keeps the left-hand
+                // value for a key that already exists, so 'amount' would
+                // stay the full entitlement and everyone would be paid twice.
+                return array_merge($row, [
+                    'paid' => $paid,
+                    'entitlement' => $row['amount'],
+                    'amount' => round($row['amount'] - $paid, 2),
+                ]);
+            })
+            // Somebody already paid in full is owed nothing, and a run must
+            // never carry a negative line — that would claw money back
+            // through a payslip, which is not what this is for.
+            ->filter(fn (array $row) => $row['amount'] > 0)
+            ->values();
+    }
+
+    /**
+     * Creates the run that settles the rest of a year's thirteenth month.
+     *
+     * A run of its own rather than a rebuild of the December one, because
+     * that run is paid and locked — and because the employee is receiving a
+     * second payment and should get a second slip saying so.
+     *
+     * Its period is December alone, which both keeps it clear of the unique
+     * key on run type and period and says plainly what it is for: the part of
+     * the year the December run could not wait for.
+     */
+    public function generateTopUp(int $year, ?User $actor = null): PayrollRun
+    {
+        return DB::transaction(function () use ($year, $actor) {
+            $run = PayrollRun::where('run_type', 'thirteenth_month')
+                ->whereDate('period_start', "{$year}-12-01")
+                ->whereDate('period_end', "{$year}-12-31")
+                ->first();
+
+            // Its own figures are left out of what counts as already paid, or
+            // a rebuild would subtract them and settle on zero.
+            $rows = $this->topUpPreview($year, $run);
+
+            abort_if($rows->isEmpty(), 422, 'Nothing further is owed on the ' . $year . ' thirteenth month.');
+
+            $opened = $run === null;
+
+            $run ??= PayrollRun::create([
+                'run_type' => 'thirteenth_month',
+                'period_start' => "{$year}-12-01",
+                'period_end' => "{$year}-12-31",
+                'cutoff' => null,
+                'pay_date' => now()->toDateString(),
+                'status' => 'draft',
+            ]);
+
+            abort_unless($run->isMutable(), 403, 'The ' . $year . ' thirteenth month adjustment is already locked.');
+
+            if ($opened) {
+                $run->log('opened', 'Thirteenth month adjustment for ' . $year);
+            }
+
+            $total = $this->fillRun(
+                $run,
+                $rows,
+                '13th month pay ' . $year . ' — adjustment',
+                ['counted_pay_dates_up_to' => $this->defaultPaidUpTo($year)],
+                $actor,
+            );
+
+            $run->log('computed', $rows->count() . ' employee(s), ₱' . number_format($total, 2)
+                . ' — the rest of the ' . $year . ' thirteenth month');
 
             return $run->fresh();
         });
