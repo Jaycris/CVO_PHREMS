@@ -137,27 +137,23 @@ class ThirteenthMonthService
      *
      * Without it the Earnings panel is empty while Gross pay shows a figure,
      * so the slip tells an employee a number and nothing about where it came
-     * from. The detail carries the working: the base, and — when the run was
-     * stopped short of the year's end — how far it counted, so somebody
-     * reading the slip in March can see why it is not twelve months.
+     * from.
+     *
+     * The line states the amount and the year and nothing else. The working
+     * behind it — the base, and how far the count reached — is kept on the
+     * run's log and in each payslip snapshot, where HR can find it, rather
+     * than on the slip the employee reads.
      *
      * @param  array<string, mixed>  $row
      */
-    protected function writeLine(Payslip $payslip, array $row, int $year, string $cutoff): void
+    protected function writeLine(Payslip $payslip, array $row, int $year): void
     {
         $payslip->lines()->delete();
 
-        $detail = 'One twelfth of ₱' . number_format((float) $row['total'], 2) . ' basic pay earned in ' . $year;
-
-        if ($cutoff !== $this->defaultPaidUpTo($year)) {
-            $detail .= ', counting payroll paid up to '
-                . \Illuminate\Support\Carbon::parse($cutoff)->format('M j, Y');
-        }
-
         $payslip->lines()->create([
             'section' => 'earning',
-            'label' => '13th month pay',
-            'detail' => $detail,
+            'label' => '13th month pay ' . $year,
+            'detail' => null,
             'amount' => round((float) $row['amount'], 2),
             'sort_order' => 0,
         ]);
@@ -244,7 +240,7 @@ class ThirteenthMonthService
                     ]
                 );
 
-                $this->writeLine($payslip, $row, $year, $cutoff);
+                $this->writeLine($payslip, $row, $year);
 
                 $total += $row['amount'];
             }

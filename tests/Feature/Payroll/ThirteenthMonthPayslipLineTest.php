@@ -85,7 +85,7 @@ class ThirteenthMonthPayslipLineTest extends TestCase
         $line = $this->lineOn($this->service->generate(2026));
 
         $this->assertNotNull($line, 'The slip has no earnings line at all.');
-        $this->assertSame('13th month pay', $line->label);
+        $this->assertSame('13th month pay 2026', $line->label);
         $this->assertSame(10000.0, (float) $line->amount);
     }
 
@@ -106,7 +106,7 @@ class ThirteenthMonthPayslipLineTest extends TestCase
     }
 
     #[Test]
-    public function the_line_shows_the_base_it_was_worked_out_from(): void
+    public function the_line_carries_no_working_out(): void
     {
         $this->paidRun('2026-11-30', 120000);
 
@@ -118,31 +118,28 @@ class ThirteenthMonthPayslipLineTest extends TestCase
 
         $line = $this->lineOn($this->service->generate(2026));
 
-        $this->assertStringContainsString('One twelfth of ₱180,000.00', $line->detail);
-        $this->assertStringContainsString('2026', $line->detail);
+        // The slip states the amount and the year. The base it came from is
+        // HR's business and lives on the run, not on what the employee reads.
+        $this->assertNull($line->detail);
     }
 
     #[Test]
-    public function a_run_stopped_short_of_the_year_end_says_so_on_the_slip(): void
+    public function a_run_stopped_short_of_the_year_end_keeps_that_off_the_slip(): void
     {
         $this->paidRun('2026-11-30', 120000);
         $this->paidRun('2026-12-15', 12000);
 
-        $line = $this->lineOn($this->service->generate(2026, null, '2026-11-30'));
+        $run = $this->service->generate(2026, null, '2026-11-30');
+        $line = $this->lineOn($run);
 
-        // The employee is being paid less than a full year, and the slip is
-        // the only place they will ever see why.
-        $this->assertStringContainsString('counting payroll paid up to Nov 30, 2026', $line->detail);
-    }
+        $this->assertSame('13th month pay 2026', $line->label);
+        $this->assertNull($line->detail);
 
-    #[Test]
-    public function a_full_year_run_does_not_mention_a_cutoff(): void
-    {
-        $this->paidRun('2026-12-15', 120000);
+        // Still recorded where HR can find it, so a partial run is never
+        // mistaken for a full one.
+        $payslip = $run->payslips()->where('employee_id', $this->employee->id)->first();
 
-        $line = $this->lineOn($this->service->generate(2026));
-
-        $this->assertStringNotContainsString('counting payroll paid up to', $line->detail);
+        $this->assertSame('2026-11-30', $payslip->employee_snapshot['counted_pay_dates_up_to']);
     }
 
     #[Test]
@@ -174,9 +171,9 @@ class ThirteenthMonthPayslipLineTest extends TestCase
         // A line in the database that the page never renders would leave the
         // Earnings panel exactly as empty as it was before.
         Livewire::test('payroll.payslip', ['payslip' => $payslip])
-            ->assertSee('13th month pay')
-            ->assertSee('One twelfth of ₱120,000.00')
-            ->assertSee('₱10,000.00');
+            ->assertSee('13th month pay 2026')
+            ->assertSee('₱10,000.00')
+            ->assertDontSee('One twelfth of');
     }
 
     #[Test]
@@ -188,10 +185,9 @@ class ThirteenthMonthPayslipLineTest extends TestCase
         $this->service->generate(2026, null, '2026-11-30');
         $line = $this->lineOn($this->service->generate(2026));
 
-        // Stale working on a slip is worse than none: it would state a base
-        // the amount beside it no longer comes from.
+        // A stale amount on the slip would be worse than none: it would sit
+        // beside a gross pay the run has since moved.
         $this->assertSame(11000.0, (float) $line->amount);
-        $this->assertStringContainsString('One twelfth of ₱132,000.00', $line->detail);
-        $this->assertStringNotContainsString('counting payroll paid up to', $line->detail);
+        $this->assertSame('13th month pay 2026', $line->label);
     }
 }
