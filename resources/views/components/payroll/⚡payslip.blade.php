@@ -92,6 +92,10 @@ new #[Layout('layouts.app')] class extends Component
             'employerCosts' => $payslip->lines()->where('section', 'employer')->get(),
             'adjustments' => $payslip->adjustments()->latest()->get(),
             'locked' => $payslip->isLocked(),
+            // The same working, and the same wording about December, that the
+            // employee sees — so HR fielding a question is reading the page
+            // the employee is holding rather than a second opinion.
+            'breakdown' => app(\App\Services\Payroll\ThirteenthMonthService::class)->breakdownFor($payslip),
         ];
     }
 };
@@ -186,6 +190,10 @@ new #[Layout('layouts.app')] class extends Component
             </div>
         </x-card>
     </div>
+
+    @if ($breakdown)
+        <x-thirteenth-month-breakdown :breakdown="$breakdown" />
+    @endif
 
     <x-card>
         <div class="flex flex-wrap items-baseline justify-between gap-4">

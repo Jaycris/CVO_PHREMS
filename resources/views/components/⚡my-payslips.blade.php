@@ -136,6 +136,10 @@ new #[Layout('layouts.app')] class extends Component
             'deductions' => $deductions,
             'displayGrossPay' => round((float) $earnings->sum('amount'), 2),
             'displayTotalDeductions' => round((float) $deductions->sum('amount'), 2),
+            // Null for every ordinary payslip, which is what hides the panel.
+            'breakdown' => $open
+                ? app(\App\Services\Payroll\ThirteenthMonthService::class)->breakdownFor($open)
+                : null,
             'hasEmployee' => $employee !== null,
             // Pay recorded outside payroll runs, for agents paid by hand.
             'agentSlips' => $employee
@@ -408,6 +412,11 @@ new #[Layout('layouts.app')] class extends Component
                         <span class="text-base font-bold text-[#0f172a] dark:text-white">Net Pay</span>
                         <span class="text-2xl font-bold text-brand-700 dark:text-brand-300 tabular-nums">₱{{ number_format((float) $open->net_pay, 2) }}</span>
                     </div>
+
+                    {{-- Below the net pay, not above it: the first thing anybody
+                         opening a payslip wants is the figure. The working is
+                         for the ones who then ask where it came from. --}}
+                    <x-thirteenth-month-breakdown :breakdown="$breakdown" />
                 </div>
 
                 <div class="mt-5 flex gap-2">

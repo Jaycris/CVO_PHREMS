@@ -223,7 +223,30 @@ new #[Layout('layouts.app')] class extends Component
                                 @error('opening.' . $row['employee']->id) <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                             </td>
                             <td class="px-4 py-3 text-right font-medium text-[#778599] tabular-nums">₱{{ number_format($row['total'], 2) }}</td>
-                            <td class="px-4 py-3 text-right font-bold text-[#0f172a] dark:text-white tabular-nums">₱{{ number_format($row['amount'], 2) }}</td>
+                            <td class="px-4 py-3 text-right font-bold text-[#0f172a] dark:text-white tabular-nums">
+                                ₱{{ number_format($row['amount'], 2) }}
+                                @if ($row['settled'] > 0)
+                                    {{-- A rehire whose earlier settlement was paid.
+                                         Without this the row reads as an arithmetic
+                                         error: the total beside it does not divide
+                                         to this figure, because the final pay came
+                                         off. --}}
+                                    <span class="mt-0.5 block text-xs font-medium text-[#778599]">
+                                        less ₱{{ number_format($row['settled'], 2) }} paid{{ $row['settledOn'] ? ' ' . $row['settledOn']->format('M j') : '' }}
+                                    </span>
+                                @endif
+
+                                @if ($row['settlementPending'] > 0)
+                                    {{-- The same months are about to be paid twice.
+                                         Nothing is deducted, because nothing has been
+                                         released — but somebody has to go and take it
+                                         out of the settlement, and only this row
+                                         knows. --}}
+                                    <span class="mt-0.5 block whitespace-normal text-xs font-bold text-amber-700 dark:text-amber-400">
+                                        Final pay still holds ₱{{ number_format($row['settlementPending'], 2) }} unreleased — remove it before paying that out
+                                    </span>
+                                @endif
+                            </td>
                         </tr>
                     @empty
                         <tr>

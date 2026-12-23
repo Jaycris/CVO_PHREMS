@@ -20,6 +20,11 @@ use Tests\TestCase;
  * into December. That pays them twice for the same months, and it pays them
  * at all, when the four-month minimum in Final Pay may say they are owed
  * nothing.
+ *
+ * The separation date is the whole of the test. Holding a settlement is not
+ * the same as having left — a rehire holds one and is still here — so that
+ * case lives in ThirteenthMonthRehireTest, where the money is netted off
+ * rather than the person dropped.
  */
 class ThirteenthMonthLeaversTest extends TestCase
 {
@@ -108,10 +113,20 @@ class ThirteenthMonthLeaversTest extends TestCase
     }
 
     #[Test]
-    public function the_existing_settled_rule_still_applies(): void
+    public function a_settlement_on_file_does_not_by_itself_keep_somebody_out(): void
     {
-        // Belt and braces: a final pay for the year keeps them out whatever
-        // their separation date says.
+        /*
+         * This used to assert the opposite, and it was wrong.
+         *
+         * Holding a settlement was treated as proof of having left, so anyone
+         * with one was dropped from the run outright. A rehire has both — a
+         * settlement for the stretch they left, and a cleared separation date
+         * for the stretch they are working now — and dropping them meant the
+         * months since they came back earned no thirteenth month anywhere.
+         *
+         * The last day decides, and theirs is gone. What the settlement did
+         * pay is taken off instead, further down.
+         */
         $employee = $this->earner();
 
         FinalPay::create([
@@ -121,7 +136,7 @@ class ThirteenthMonthLeaversTest extends TestCase
             'status' => FinalPay::HELD,
         ]);
 
-        $this->assertNotContains($employee->id, $this->previewIds());
+        $this->assertContains($employee->id, $this->previewIds());
     }
 
     #[Test]

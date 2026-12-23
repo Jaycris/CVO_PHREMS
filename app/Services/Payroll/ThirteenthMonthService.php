@@ -3,6 +3,7 @@
 namespace App\Services\Payroll;
 
 use App\Models\Employee;
+use App\Models\FinalPay;
 use App\Models\PayrollRun;
 use App\Models\Payslip;
 use App\Models\ThirteenthMonthOpeningBalance;
@@ -86,26 +87,18 @@ class ThirteenthMonthService
      */
     public function preview(int $year, ?string $paidUpTo = null): Collection
     {
-        /*
-         * Anybody settled on leaving is left out: their thirteenth month was
-         * paid with their final pay, and December must not pay it again.
-         */
-        $settled = \App\Models\FinalPay::where('for_year', $year)
-            ->where('status', '!=', \App\Models\FinalPay::CANCELLED)
-            ->pluck('employee_id');
+        $cutoff = $paidUpTo ?: $this->defaultPaidUpTo($year);
+        $settlements = $this->settlementsFor($year, $cutoff);
 
         return Employee::where('include_in_payroll', true)
-            ->whereNotIn('id', $settled)
             /*
-             * And anybody who has left, settled or not.
+             * Anybody who has left is out. Their thirteenth month belongs in
+             * their final pay, and December must not pay it again.
              *
-             * The check above only catches people whose final pay has already
-             * been prepared. Somebody terminated last month whose settlement
-             * is still to be worked out was landing in the December run, which
-             * is wrong twice over: Final Pay computes their thirteenth month
-             * again, so they are paid for the same months a second time, and
-             * the December run has no four-month minimum, so it pays a leaver
-             * the company policy says is owed nothing.
+             * Leaving it to Final Pay also keeps the four-month minimum
+             * working: a leaver who served less than that is owed nothing, and
+             * this run has no such rule, so a leaver reaching it would be paid
+             * what company policy says they are not owed.
              *
              * Dated rather than merely "has a last day", because leaving in
              * January does not take back the year just worked. Regular payroll
@@ -116,21 +109,194 @@ class ThirteenthMonthService
                 ->orWhereDate('separation_date', '>', "{$year}-12-31"))
             ->orderBy('employee_id')
             ->get()
-            ->map(function (Employee $employee) use ($year, $paidUpTo) {
-                $earned = $this->basicEarnedFor($employee, $year, $paidUpTo);
+            ->map(function (Employee $employee) use ($year, $cutoff, $settlements) {
+                $earned = $this->basicEarnedFor($employee, $year, $cutoff);
+                $settled = $settlements->get($employee->id);
+
+                /*
+                 * The days worked after a leaver's last cutoff live in the
+                 * settlement and in no payslip at all, so the count above
+                 * cannot see them. Added back before dividing, or the
+                 * deduction below takes off more than was ever counted.
+                 */
+                $total = round($earned['total'] + ($settled['basic'] ?? 0.0), 2);
+                $alreadyPaid = (float) ($settled['paid'] ?? 0.0);
 
                 return [
                     'employee' => $employee,
                     'system' => $earned['system'],
                     'opening' => $earned['opening'],
-                    'total' => $earned['total'],
-                    'amount' => round($earned['total'] / 12, 2),
+                    'settled' => $alreadyPaid,
+                    // A thirteenth month sitting in a settlement nobody has
+                    // released. Not deducted — no money has moved — but this
+                    // run is about to pay the same months, so HR has to strike
+                    // it from the settlement before releasing it.
+                    'settlementPending' => (float) ($settled['pending'] ?? 0.0),
+                    'settledOn' => $settled['on'] ?? null,
+                    'total' => $total,
+                    // Never below zero. A settlement that handed over more than
+                    // the year now divides to is not a debt the employee owes
+                    // back; it is a figure for a person to look at.
+                    'amount' => (float) max(0, round($total / 12 - $alreadyPaid, 2)),
                 ];
             })
             // Someone who earned nothing this year is owed nothing, and a row
             // of zeroes on the register only invites the question.
             ->filter(fn (array $row) => $row['amount'] > 0)
             ->values();
+    }
+
+    /**
+     * What a year's settlements already recorded, by employee.
+     *
+     * Only reached by somebody who left and came back. A leaver is kept off
+     * this run by their separation date, so a settlement normally never meets
+     * it; a rehire clears that date, and then the settlement and the register
+     * both have a claim on the same year.
+     *
+     * Hazel is the case that found this. She was settled on 30 October for
+     * September and October, rehired on 10 November, and her separation date
+     * cleared. The register used to skip anybody holding a settlement at all,
+     * so November and December earned her no thirteenth month anywhere — not
+     * in the settlement, which had already been worked out, and not in the
+     * run, which had dropped her. She was ₱1,742.42 short and nothing in the
+     * system said so.
+     *
+     * Three figures come back.
+     *
+     * 'basic' is the days worked after her last cutoff. They exist only in the
+     * settlement — no payslip was ever written for them — so the year's total
+     * has to add them before it divides, released or not. The thirteenth month
+     * counts pay earned, and those days were worked whether or not the money
+     * has gone out yet.
+     *
+     * 'paid' is what a settlement has actually handed over, and only a
+     * released one has handed over anything. Hazel's was cleared on 30 October
+     * and still sat unreleased on 23 December: deducting it would have taken
+     * ₱3,712.12 off her December pay against money she has never received.
+     * Cleared is a clerk's tick, not a payment.
+     *
+     * 'pending' is the other side of that — a thirteenth month sitting in a
+     * settlement nobody has released. The run is about to pay the same months
+     * itself, so the figure is carried out to the register, which warns HR to
+     * strike it from the settlement before releasing it.
+     *
+     * Settlements dated after the run's cutoff are ignored outright rather
+     * than half-counted: a run that stopped at November has no business
+     * reaching into a December settlement, and the full-year run that follows
+     * will pick it up.
+     *
+     * @return Collection<int, array{basic: float, paid: float, pending: float, on: Carbon}>
+     */
+    protected function settlementsFor(int $year, string $cutoff): Collection
+    {
+        $settlements = FinalPay::where('for_year', $year)
+            // A cancelled settlement paid nobody and recorded nothing.
+            ->where('status', '!=', FinalPay::CANCELLED)
+            ->whereDate('separation_date', '<=', $cutoff)
+            ->get();
+
+        $released = fn (FinalPay $f) => $f->status === FinalPay::RELEASED && $f->released_on !== null;
+
+        return $settlements
+            ->groupBy('employee_id')
+            ->map(fn (Collection $group) => [
+                'basic' => round((float) $group->sum('unpaid_salary'), 2),
+                'paid' => round((float) $group->filter($released)->sum('thirteenth_month'), 2),
+                'pending' => round((float) $group->reject($released)->sum('thirteenth_month'), 2),
+                'on' => $group->sortByDesc('separation_date')->first()->separation_date,
+            ]);
+    }
+
+    /**
+     * How a thirteenth month payslip was arrived at, payroll by payroll.
+     *
+     * Built for the employee who asks where the figure came from. The earnings
+     * line deliberately says only the amount and the year, which answers what
+     * they were paid but not why, so the working goes here instead — as a table
+     * they can read against their own payslips rather than a sentence of
+     * arithmetic.
+     *
+     * Read out of the run rather than recomputed. The cutoff comes from the
+     * payslip's own snapshot, so a run told to stop counting at the end of
+     * November still explains itself as the November run it was, however many
+     * payrolls have been finalized since.
+     *
+     * 'partYear' is why this is shown at all. A run that stopped short has left
+     * a month out, and the employee can work that out for themselves against
+     * payslips they already hold. Finding a shortfall is a grievance; being
+     * told about it with the reason attached is a schedule — so the page says
+     * it plainly rather than waiting to be asked.
+     *
+     * 'differs' is the same honesty one step further on: once a later payroll
+     * is finalized the rows no longer add up to what was paid, and the payslip
+     * is the payment, so the gap has to be stated.
+     *
+     * Returns null for anything that is not a thirteenth month payslip.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function breakdownFor(Payslip $payslip): ?array
+    {
+        $run = $payslip->payrollRun;
+
+        if (! $run || $run->run_type !== 'thirteenth_month') {
+            return null;
+        }
+
+        $year = (int) $run->period_start->format('Y');
+        $cutoff = $payslip->employee_snapshot['counted_pay_dates_up_to'] ?? $this->defaultPaidUpTo($year);
+
+        $rows = Payslip::where('employee_id', $payslip->employee_id)
+            ->whereHas('payrollRun', fn ($q) => $q
+                ->where('run_type', 'regular')
+                ->whereIn('status', ['finalized', 'paid'])
+                ->whereYear('pay_date', $year)
+                ->whereDate('pay_date', '<=', $cutoff))
+            ->with('payrollRun')
+            ->get()
+            ->sortBy(fn (Payslip $p) => $p->payrollRun->pay_date->toDateString())
+            ->values();
+
+        $system = round((float) $rows->sum('basic_earned'), 2);
+
+        $opening = round((float) ThirteenthMonthOpeningBalance::where('employee_id', $payslip->employee_id)
+            ->where('for_year', $year)
+            ->value('basic_earned'), 2);
+
+        // The same adjustment the run itself made, so the working shown to the
+        // employee reaches the figure on their payslip rather than flagging it
+        // as drift. Only a rehire has one of these.
+        $settled = $this->settlementsFor($year, $cutoff)->get($payslip->employee_id);
+        $settledBasic = (float) ($settled['basic'] ?? 0.0);
+        $settledPaid = (float) ($settled['paid'] ?? 0.0);
+
+        $total = round($system + $opening + $settledBasic, 2);
+        $entitlement = round($total / 12, 2);
+        $paid = round((float) $payslip->thirteenth_month_pay, 2);
+        $wholeYear = $cutoff === $this->defaultPaidUpTo($year);
+
+        return [
+            'year' => $year,
+            'cutoff' => $cutoff,
+            'wholeYear' => $wholeYear,
+            'partYear' => ! $wholeYear,
+            // The month the count reached, for saying what is covered without
+            // making the employee read a date off a cutoff.
+            'coveredTo' => Carbon::parse($cutoff),
+            'rows' => $rows,
+            'system' => $system,
+            'opening' => $opening,
+            'settledBasic' => $settledBasic,
+            'settled' => $settledPaid,
+            'settledOn' => $settled['on'] ?? null,
+            'total' => $total,
+            // What the year divides to, before anything a settlement has
+            // already handed over is taken off it.
+            'entitlement' => $entitlement,
+            'paid' => $paid,
+            'differs' => abs((float) max(0, round($entitlement - $settledPaid, 2)) - $paid) >= 0.01,
+        ];
     }
 
     /**
@@ -141,9 +307,8 @@ class ThirteenthMonthService
      * from.
      *
      * The line states the amount and the year and nothing else. The working
-     * behind it — the base, and how far the count reached — is kept on the
-     * run's log and in each payslip snapshot, where HR can find it, rather
-     * than on the slip the employee reads.
+     * behind it is shown separately by breakdownFor(), as a table under the
+     * slip, rather than crammed into the label.
      *
      * @param  array<string, mixed>  $row
      */
